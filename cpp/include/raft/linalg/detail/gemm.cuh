@@ -27,7 +27,8 @@ void legacy_gemm(raft::resources const& res,
                  const S_T* beta,
                  C_T* C,
                  const int ldc,
-                 cudaStream_t stream)
+                 cudaStream_t stream,
+                 const C_T* bias = nullptr)
 {
   raft::resources res_with_stream{res};
   resource::set_cuda_stream(res_with_stream, stream);
@@ -44,7 +45,8 @@ void legacy_gemm(raft::resources const& res,
                                                        static_cast<uint64_t>(ldb),
                                                        beta,
                                                        C,
-                                                       static_cast<uint64_t>(ldc));
+                                                       static_cast<uint64_t>(ldc),
+                                                       bias);
 }
 
 template <typename A_T, typename B_T, typename C_T, typename S_T>
