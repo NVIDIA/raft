@@ -529,7 +529,8 @@ void matmul_strided_batched(raft::resources const& res,
  * @param [inout] c_ptr column-major matrix of size [m, n]
  * @param [in] ldc leading dimension of C
  * @param [in] bias optional device vector of m elements added to every column of C,
- *   C[i, j] += bias[i] (the cuBLASLt bias epilogue); nullptr adds nothing
+ *   C[i, j] += bias[i] (the cuBLASLt bias epilogue); nullptr adds nothing. Not supported for
+ *   integer C
  */
 template <bool DevicePointerMode = false, typename S, typename A, typename B, typename C>
 void matmul(raft::resources const& res,
@@ -548,6 +549,11 @@ void matmul(raft::resources const& res,
             uint64_t ldc,
             const C* bias = nullptr)
 {
+  // cuBLASLt has no bias epilogue for the integer GEMMs (int32 or int8 output).
+  if constexpr (std::is_integral_v<C>) {
+    RAFT_EXPECTS(bias == nullptr,
+                 "raft::linalg::gemm: bias is not supported for integer output types");
+  }
   common::nvtx::range<common::nvtx::domain::raft> batch_scope(
     "linalg::matmul(m = %d, n = %d, k = %d)", m, n, k);
   std::shared_ptr<matmul_desc> mm_desc{nullptr};

@@ -318,6 +318,46 @@ TEST(GemmBias, Half)
   gemm_bias_test<half>(1);
 }
 
+// cuBLASLt has no bias epilogue for the integer GEMMs, so a bias with an integer C is rejected.
+template <typename S, typename C>
+void gemm_bias_integer_test()
+{
+  raft::resources handle;
+  auto stream     = resource::get_cuda_stream(handle);
+  constexpr int m = 8;
+  constexpr int n = 8;
+  constexpr int k = 16;
+  S alpha         = 1;
+  S beta          = 0;
+  auto a          = raft::make_device_vector<int8_t>(handle, m * k);
+  auto b          = raft::make_device_vector<int8_t>(handle, k * n);
+  auto c          = raft::make_device_vector<C>(handle, m * n);
+  auto bias       = raft::make_device_vector<C>(handle, m);
+  EXPECT_THROW(gemm(handle,
+                    false,
+                    false,
+                    m,
+                    n,
+                    k,
+                    &alpha,
+                    static_cast<const int8_t*>(a.data_handle()),
+                    m,
+                    static_cast<const int8_t*>(b.data_handle()),
+                    k,
+                    &beta,
+                    c.data_handle(),
+                    m,
+                    stream.get(),
+                    static_cast<const C*>(bias.data_handle())),
+               raft::logic_error);
+}
+
+TEST(GemmBias, IntegerOutputThrows)
+{
+  gemm_bias_integer_test<int32_t, int32_t>();
+  gemm_bias_integer_test<float, int8_t>();
+}
+
 TEST(GemmBias, MdspanColMajor) { gemm_bias_mdspan_test<raft::col_major>(); }
 
 TEST(GemmBias, MdspanRowMajor) { gemm_bias_mdspan_test<raft::row_major>(); }

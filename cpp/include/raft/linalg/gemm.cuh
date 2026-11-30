@@ -47,7 +47,8 @@ namespace linalg {
  * @param [in] ldc leading dimension of C
  * @param [in] stream
  * @param [in] bias optional device vector of m elements added to every column of C,
- *   C[i, j] += bias[i], in the GEMM's epilogue (no extra pass over C); nullptr adds nothing
+ *   C[i, j] += bias[i], in the GEMM's epilogue (no extra pass over C); nullptr adds nothing.
+ *   Not supported for integer C
  */
 template <typename A_t, typename B_t, typename C_t, typename S_t, bool DevicePointerMode = false>
 void gemm(raft::resources const& handle,
