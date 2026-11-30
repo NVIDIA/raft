@@ -227,8 +227,8 @@ void gemm(raft::resources const& handle,
  * with scalars alpha and beta on the host or device
  * and a bias
  * It computes the following equation: Z = alpha . X * Y + beta . Z + bias
- * If alpha is std::nullopt, it is assumed to be 1.0
- * If beta is std::nullopt, it is assumed to be 0.0
+ * If alpha is not provided, it is assumed to be 1.0
+ * If beta is not provided, it is assumed to be 0.0
  * The bias is added in the GEMM's epilogue (no extra pass over Z) along the
  * leading dimension of Z's storage: to every column of a raft::col_major Z,
  * Z[i, j] += bias[i] (M elements), and to every row of a raft::row_major Z,
@@ -242,10 +242,10 @@ void gemm(raft::resources const& handle,
  * @param[in] x input raft::device_matrix_view of size M rows x K columns
  * @param[in] y input raft::device_matrix_view of size K rows x N columns
  * @param[out] z output raft::device_matrix_view of size M rows x N columns
- * @param[in] alpha optional raft::host_scalar_view or raft::device_scalar_view
- * @param[in] beta optional raft::host_scalar_view or raft::device_scalar_view
  * @param[in] bias optional raft::device_vector_view of M elements for a raft::col_major Z or
  *   N elements for a raft::row_major Z
+ * @param[in] alpha optional raft::host_scalar_view or raft::device_scalar_view, default 1.0
+ * @param[in] beta optional raft::host_scalar_view or raft::device_scalar_view, default 0.0
  */
 template <typename ValueType,
           typename IndexType,
@@ -261,9 +261,9 @@ void gemm(raft::resources const& res,
           raft::device_matrix_view<const ValueType, IndexType, LayoutPolicyX> x,
           raft::device_matrix_view<const ValueType, IndexType, LayoutPolicyY> y,
           raft::device_matrix_view<ValueType, IndexType, LayoutPolicyZ> z,
-          std::optional<ScalarViewType> alpha,
-          std::optional<ScalarViewType> beta,
-          std::optional<raft::device_vector_view<const ValueType, IndexType>> bias)
+          std::optional<raft::device_vector_view<const ValueType, IndexType>> bias,
+          std::optional<ScalarViewType> alpha = std::nullopt,
+          std::optional<ScalarViewType> beta  = std::nullopt)
 {
   RAFT_EXPECTS(raft::is_row_or_column_major(x), "X is not contiguous");
   RAFT_EXPECTS(raft::is_row_or_column_major(y), "Y is not contiguous");
@@ -378,9 +378,9 @@ void gemm(raft::resources const& res,
                        x,
                        y,
                        z,
+                       std::optional<raft::device_vector_view<const ValueType, IndexType>>{},
                        alpha,
-                       beta,
-                       std::optional<raft::device_vector_view<const ValueType, IndexType>>{});
+                       beta);
 }
 
 /**

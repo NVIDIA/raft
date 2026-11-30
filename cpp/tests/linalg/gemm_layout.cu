@@ -292,9 +292,9 @@ void gemm_bias_mdspan_test()
            raft::make_const_mdspan(a.view()),
            raft::make_const_mdspan(b.view()),
            c.view(),
+           std::make_optional(raft::make_const_mdspan(bias.view())),
            std::make_optional(raft::make_host_scalar_view(&alpha)),
-           std::make_optional(raft::make_host_scalar_view(&beta)),
-           std::make_optional(raft::make_const_mdspan(bias.view())));
+           std::make_optional(raft::make_host_scalar_view(&beta)));
     },
     raft::alloc_behavior::NO_ALLOCATIONS);
 
