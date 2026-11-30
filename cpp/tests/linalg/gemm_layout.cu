@@ -239,8 +239,8 @@ void gemm_bias_test(int bias_offset)
            &beta,
            c.data_handle(),
            m,
-           resource::get_cuda_stream(h).get(),
-           static_cast<const float*>(bias.data_handle() + bias_offset));
+           static_cast<const float*>(bias.data_handle() + bias_offset),
+           resource::get_cuda_stream(h).get());
     },
     raft::alloc_behavior::NO_ALLOCATIONS);
 
@@ -292,9 +292,9 @@ void gemm_bias_mdspan_test()
            raft::make_const_mdspan(a.view()),
            raft::make_const_mdspan(b.view()),
            c.view(),
-           std::make_optional(raft::make_const_mdspan(bias.view())),
            std::make_optional(raft::make_host_scalar_view(&alpha)),
-           std::make_optional(raft::make_host_scalar_view(&beta)));
+           std::make_optional(raft::make_host_scalar_view(&beta)),
+           std::make_optional(raft::make_const_mdspan(bias.view())));
     },
     raft::alloc_behavior::NO_ALLOCATIONS);
 
@@ -347,8 +347,8 @@ void gemm_bias_integer_test()
                     &beta,
                     c.data_handle(),
                     m,
-                    stream.get(),
-                    static_cast<const C*>(bias.data_handle())),
+                    static_cast<const C*>(bias.data_handle()),
+                    stream.get()),
                raft::logic_error);
 }
 

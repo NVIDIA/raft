@@ -72,11 +72,29 @@ void gemm(raft::resources const& handle,
  * @brief the wrapper of cublas gemm function with a bias
  *  It computes the following equation: C = alpha .* opA(A) * opB(B) + beta .* C + bias
  *
- * See the overload without a bias for the other parameters.
- *
+ * @tparam A_t the element type of A
+ * @tparam B_t the element type of B
+ * @tparam C_t the element type of C
+ * @tparam S_t the element type of alpha and beta
+ * @tparam DevicePointerMode whether pointers alpha, beta point to device memory
+ * @param [in] handle raft handle
+ * @param [in] trans_a cublas transpose op for A
+ * @param [in] trans_b cublas transpose op for B
+ * @param [in] m number of rows of C
+ * @param [in] n number of columns of C
+ * @param [in] k number of rows of opB(B) / number of columns of opA(A)
+ * @param [in] alpha host or device scalar
+ * @param [in] A such a matrix that the shape of column-major opA(A) is [m, k]
+ * @param [in] lda leading dimension of A
+ * @param [in] B such a matrix that the shape of column-major opA(B) is [k, n]
+ * @param [in] ldb leading dimension of B
+ * @param [in] beta host or device scalar
+ * @param [inout] C column-major matrix of size [m, n]
+ * @param [in] ldc leading dimension of C
  * @param [in] bias device vector of m elements added to every column of C,
  *   C[i, j] += bias[i], in the GEMM's epilogue (no extra pass over C); nullptr adds nothing.
  *   Not supported for integer C
+ * @param [in] stream
  */
 template <typename A_t, typename B_t, typename C_t, typename S_t, bool DevicePointerMode = false>
 void gemm(raft::resources const& handle,
@@ -93,8 +111,8 @@ void gemm(raft::resources const& handle,
           const S_t* beta,
           C_t* C,
           const int ldc,
-          cudaStream_t stream,
-          const C_t* bias)
+          const C_t* bias,
+          cudaStream_t stream)
 {
   return detail::legacy_gemm(
     handle, trans_a, trans_b, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc, stream, bias);
@@ -225,14 +243,13 @@ void gemm(raft::resources const& handle,
  * @brief GEMM function designed for handling all possible
  * combinations of operand layouts (raft::row_major or raft::col_major)
  * with scalars alpha and beta on the host or device
- * and a bias
- * It computes the following equation: Z = alpha . X * Y + beta . Z + bias
+ * It computes the following equation: Z = alpha . X * Y + beta . Z (+ bias)
  * If alpha is not provided, it is assumed to be 1.0
  * If beta is not provided, it is assumed to be 0.0
- * The bias is added in the GEMM's epilogue (no extra pass over Z) along the
+ * If bias is provided, it is added in the GEMM's epilogue (no extra pass over Z) along the
  * leading dimension of Z's storage: to every column of a raft::col_major Z,
  * Z[i, j] += bias[i] (M elements), and to every row of a raft::row_major Z,
- * Z[i, j] += bias[j] (N elements). If bias is std::nullopt, nothing is added
+ * Z[i, j] += bias[j] (N elements)
  * @tparam ValueType Data type of input/output matrices (float/double)
  * @tparam IndexType Type of index
  * @tparam LayoutPolicyX layout of X
@@ -242,10 +259,10 @@ void gemm(raft::resources const& handle,
  * @param[in] x input raft::device_matrix_view of size M rows x K columns
  * @param[in] y input raft::device_matrix_view of size K rows x N columns
  * @param[out] z output raft::device_matrix_view of size M rows x N columns
- * @param[in] bias optional raft::device_vector_view of M elements for a raft::col_major Z or
- *   N elements for a raft::row_major Z
  * @param[in] alpha optional raft::host_scalar_view or raft::device_scalar_view, default 1.0
  * @param[in] beta optional raft::host_scalar_view or raft::device_scalar_view, default 0.0
+ * @param[in] bias optional raft::device_vector_view of M elements for a raft::col_major Z or
+ *   N elements for a raft::row_major Z, default none
  */
 template <typename ValueType,
           typename IndexType,
@@ -261,9 +278,9 @@ void gemm(raft::resources const& res,
           raft::device_matrix_view<const ValueType, IndexType, LayoutPolicyX> x,
           raft::device_matrix_view<const ValueType, IndexType, LayoutPolicyY> y,
           raft::device_matrix_view<ValueType, IndexType, LayoutPolicyZ> z,
-          std::optional<raft::device_vector_view<const ValueType, IndexType>> bias,
-          std::optional<ScalarViewType> alpha = std::nullopt,
-          std::optional<ScalarViewType> beta  = std::nullopt)
+          std::optional<ScalarViewType> alpha                                      = std::nullopt,
+          std::optional<ScalarViewType> beta                                       = std::nullopt,
+          std::optional<raft::device_vector_view<const ValueType, IndexType>> bias = std::nullopt)
 {
   RAFT_EXPECTS(raft::is_row_or_column_major(x), "X is not contiguous");
   RAFT_EXPECTS(raft::is_row_or_column_major(y), "Y is not contiguous");
@@ -333,57 +350,6 @@ void gemm(raft::resources const& res,
 }
 
 /**
- * @brief GEMM function designed for handling all possible
- * combinations of operand layouts (raft::row_major or raft::col_major)
- * with scalars alpha and beta on the host or device
- * It computes the following equation: Z = alpha . X * Y + beta . Z
- * If alpha is not provided, it is assumed to be 1.0
- * If beta is not provided, it is assumed to be 0.0
- * @tparam ValueType Data type of input/output matrices (float/double)
- * @tparam IndexType Type of index
- * @tparam LayoutPolicyX layout of X
- * @tparam LayoutPolicyY layout of Y
- * @tparam LayoutPolicyZ layout of Z
- * @param[in] res raft handle
- * @param[in] x input raft::device_matrix_view of size M rows x K columns
- * @param[in] y input raft::device_matrix_view of size K rows x N columns
- * @param[out] z output raft::device_matrix_view of size M rows x N columns
- * @param[in] alpha optional raft::host_scalar_view or raft::device_scalar_view, default 1.0
- * @param[in] beta optional raft::host_scalar_view or raft::device_scalar_view, default 0.0
- */
-template <typename ValueType,
-          typename IndexType,
-          typename LayoutPolicyX,
-          typename LayoutPolicyY,
-          typename LayoutPolicyZ,
-          typename ScalarIdxType  = std::uint32_t,
-          typename ScalarViewType = raft::host_scalar_view<ValueType, ScalarIdxType>,
-          typename                = std::enable_if_t<std::disjunction_v<
-                           std::is_same<ScalarViewType, raft::host_scalar_view<ValueType, ScalarIdxType>>,
-                           std::is_same<ScalarViewType, raft::device_scalar_view<ValueType, ScalarIdxType>>>>>
-void gemm(raft::resources const& res,
-          raft::device_matrix_view<const ValueType, IndexType, LayoutPolicyX> x,
-          raft::device_matrix_view<const ValueType, IndexType, LayoutPolicyY> y,
-          raft::device_matrix_view<ValueType, IndexType, LayoutPolicyZ> z,
-          std::optional<ScalarViewType> alpha = std::nullopt,
-          std::optional<ScalarViewType> beta  = std::nullopt)
-{
-  gemm<ValueType,
-       IndexType,
-       LayoutPolicyX,
-       LayoutPolicyY,
-       LayoutPolicyZ,
-       ScalarIdxType,
-       ScalarViewType>(res,
-                       x,
-                       y,
-                       z,
-                       std::optional<raft::device_vector_view<const ValueType, IndexType>>{},
-                       alpha,
-                       beta);
-}
-
-/**
  * @brief Mutable-input overload retained for backward compatibility.
  *
  * Inputs are only read. Prefer the const-input overload, using raft::make_const_mdspan
@@ -403,8 +369,9 @@ void gemm(raft::resources const& res,
           raft::device_matrix_view<ValueType, IndexType, LayoutPolicyX> x,
           raft::device_matrix_view<ValueType, IndexType, LayoutPolicyY> y,
           raft::device_matrix_view<ValueType, IndexType, LayoutPolicyZ> z,
-          std::optional<ScalarViewType> alpha = std::nullopt,
-          std::optional<ScalarViewType> beta  = std::nullopt)
+          std::optional<ScalarViewType> alpha                                      = std::nullopt,
+          std::optional<ScalarViewType> beta                                       = std::nullopt,
+          std::optional<raft::device_vector_view<const ValueType, IndexType>> bias = std::nullopt)
 {
   gemm<ValueType,
        IndexType,
@@ -412,7 +379,8 @@ void gemm(raft::resources const& res,
        LayoutPolicyY,
        LayoutPolicyZ,
        ScalarIdxType,
-       ScalarViewType>(res, raft::make_const_mdspan(x), raft::make_const_mdspan(y), z, alpha, beta);
+       ScalarViewType>(
+    res, raft::make_const_mdspan(x), raft::make_const_mdspan(y), z, alpha, beta, bias);
 }
 
 /**
