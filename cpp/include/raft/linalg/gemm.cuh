@@ -200,7 +200,7 @@ void gemm(raft::resources const& handle,
  * leading dimension of Z's storage: to every column of a raft::col_major Z,
  * Z[i, j] += bias[i] (M elements), and to every row of a raft::row_major Z,
  * Z[i, j] += bias[j] (N elements)
- * @tparam ValueType Data type of input/output matrices (float/double)
+ * @tparam InputType Data type of X and Y
  * @tparam IndexType Type of index
  * @tparam LayoutPolicyX layout of X
  * @tparam LayoutPolicyY layout of Y
@@ -214,52 +214,22 @@ void gemm(raft::resources const& handle,
  * @param[in] bias optional raft::device_vector_view of M elements for a raft::col_major Z or
  *   N elements for a raft::row_major Z, default none. Not supported for integer Z
  */
-template <typename ValueType,
-          typename IndexType,
-          typename LayoutPolicyX,
-          typename LayoutPolicyY,
-          typename LayoutPolicyZ,
-          typename ScalarIdxType  = std::uint32_t,
-          typename ScalarViewType = raft::host_scalar_view<ValueType, ScalarIdxType>,
-          typename                = std::enable_if_t<std::disjunction_v<
-                           std::is_same<ScalarViewType, raft::host_scalar_view<ValueType, ScalarIdxType>>,
-                           std::is_same<ScalarViewType, raft::device_scalar_view<ValueType, ScalarIdxType>>>>>
-void gemm(raft::resources const& res,
-          raft::device_matrix_view<const ValueType, IndexType, LayoutPolicyX> x,
-          raft::device_matrix_view<const ValueType, IndexType, LayoutPolicyY> y,
-          raft::device_matrix_view<ValueType, IndexType, LayoutPolicyZ> z,
-          std::optional<ScalarViewType> alpha                                      = std::nullopt,
-          std::optional<ScalarViewType> beta                                       = std::nullopt,
-          std::optional<raft::device_vector_view<const ValueType, IndexType>> bias = std::nullopt)
-{
-  detail::gemm(res, x, y, z, alpha, beta, bias);
-}
-
-/**
- * @brief GEMM with Z of a different type than X and Y, e.g. half X and Y with float Z.
- * Z, the bias and the scalars have the type of Z, and alpha is required. See the overload above
- * for the other parameters.
- * @tparam InputType Data type of X and Y
- * @tparam OutputType Data type of Z, deduced from z
- */
 template <typename InputType,
           typename IndexType,
           typename LayoutPolicyX,
           typename LayoutPolicyY,
           typename LayoutPolicyZ,
-          typename ScalarIdxType = std::uint32_t,
-          typename ScalarViewType,
+          typename ScalarIdxType  = std::uint32_t,
+          typename ScalarViewType = raft::host_scalar_view<InputType, ScalarIdxType>,
           typename OutputType,
-          typename = std::enable_if_t<
-            !std::is_same_v<InputType, OutputType> &&
-            std::disjunction_v<
-              std::is_same<ScalarViewType, raft::host_scalar_view<OutputType, ScalarIdxType>>,
-              std::is_same<ScalarViewType, raft::device_scalar_view<OutputType, ScalarIdxType>>>>>
+          typename = std::enable_if_t<std::disjunction_v<
+            std::is_same<ScalarViewType, raft::host_scalar_view<OutputType, ScalarIdxType>>,
+            std::is_same<ScalarViewType, raft::device_scalar_view<OutputType, ScalarIdxType>>>>>
 void gemm(raft::resources const& res,
           raft::device_matrix_view<const InputType, IndexType, LayoutPolicyX> x,
           raft::device_matrix_view<const InputType, IndexType, LayoutPolicyY> y,
           raft::device_matrix_view<OutputType, IndexType, LayoutPolicyZ> z,
-          std::optional<ScalarViewType> alpha,
+          std::optional<ScalarViewType> alpha                                       = std::nullopt,
           std::optional<ScalarViewType> beta                                        = std::nullopt,
           std::optional<raft::device_vector_view<const OutputType, IndexType>> bias = std::nullopt)
 {
