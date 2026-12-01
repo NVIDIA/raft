@@ -212,7 +212,7 @@ void gemm(raft::resources const& handle,
  * @param[in] alpha optional raft::host_scalar_view or raft::device_scalar_view, default 1.0
  * @param[in] beta optional raft::host_scalar_view or raft::device_scalar_view, default 0.0
  * @param[in] bias optional raft::device_vector_view of M elements for a raft::col_major Z or
- *   N elements for a raft::row_major Z, default none
+ *   N elements for a raft::row_major Z, default none. Not supported for integer Z
  */
 template <typename ValueType,
           typename IndexType,
@@ -232,71 +232,38 @@ void gemm(raft::resources const& res,
           std::optional<ScalarViewType> beta                                       = std::nullopt,
           std::optional<raft::device_vector_view<const ValueType, IndexType>> bias = std::nullopt)
 {
-  RAFT_EXPECTS(raft::is_row_or_column_major(x), "X is not contiguous");
-  RAFT_EXPECTS(raft::is_row_or_column_major(y), "Y is not contiguous");
-  RAFT_EXPECTS(raft::is_row_or_column_major(z), "Z is not contiguous");
+  detail::gemm(res, x, y, z, alpha, beta, bias);
+}
 
-  RAFT_EXPECTS(x.extent(0) == z.extent(0), "Number of rows of X and Z should be equal");
-  RAFT_EXPECTS(y.extent(1) == z.extent(1), "Number of columns of Y and Z should be equal");
-  RAFT_EXPECTS(x.extent(1) == y.extent(0), "Number of columns of X and rows of Y should be equal");
-
-  constexpr auto kXColMajor = std::is_same_v<typename decltype(x)::layout_type, raft::col_major>;
-  constexpr auto kYColMajor = std::is_same_v<typename decltype(y)::layout_type, raft::col_major>;
-  constexpr auto kZColMajor = std::is_same_v<typename decltype(z)::layout_type, raft::col_major>;
-
-  // NB: the function type constraints only ever allow two view types, so using std::is_same_v is
-  // fine
-  constexpr auto kDeviceMode =
-    std::is_same_v<ScalarViewType, raft::device_scalar_view<ValueType, ScalarIdxType>>;
-
-  // NB: we rely on the implementation of detail::matmul to set defaults
-  ValueType* alpha_ptr = nullptr;
-  ValueType* beta_ptr  = nullptr;
-  if (alpha.has_value()) { alpha_ptr = alpha.value().data_handle(); }
-  if (beta.has_value()) { beta_ptr = beta.value().data_handle(); }
-  const ValueType* bias_ptr = nullptr;
-  if (bias.has_value()) {
-    RAFT_EXPECTS(bias.value().extent(0) == z.extent(kZColMajor ? 0 : 1),
-                 "Size of bias should be equal to the number of %s of Z",
-                 kZColMajor ? "rows" : "columns");
-    bias_ptr = bias.value().data_handle();
-  }
-
-  if constexpr (kZColMajor) {
-    return detail::matmul<kDeviceMode, ValueType, ValueType, ValueType, ValueType>(
-      res,
-      !kXColMajor,
-      !kYColMajor,
-      static_cast<uint64_t>(z.extent(0)),
-      static_cast<uint64_t>(z.extent(1)),
-      static_cast<uint64_t>(x.extent(1)),
-      alpha_ptr,
-      x.data_handle(),
-      static_cast<uint64_t>(x.extent(kXColMajor ? 0 : 1)),
-      y.data_handle(),
-      static_cast<uint64_t>(y.extent(kYColMajor ? 0 : 1)),
-      beta_ptr,
-      z.data_handle(),
-      static_cast<uint64_t>(z.extent(0)),
-      bias_ptr);
-  } else {
-    return detail::matmul<kDeviceMode, ValueType, ValueType, ValueType, ValueType>(
-      res,
-      kYColMajor,
-      kXColMajor,
-      static_cast<uint64_t>(z.extent(1)),
-      static_cast<uint64_t>(z.extent(0)),
-      static_cast<uint64_t>(x.extent(1)),
-      alpha_ptr,
-      y.data_handle(),
-      static_cast<uint64_t>(y.extent(kYColMajor ? 0 : 1)),
-      x.data_handle(),
-      static_cast<uint64_t>(x.extent(kXColMajor ? 0 : 1)),
-      beta_ptr,
-      z.data_handle(),
-      static_cast<uint64_t>(z.extent(1)),
-      bias_ptr);
-  }
+/**
+ * @brief GEMM with Z of a different type than X and Y, e.g. half X and Y with float Z.
+ * Z, the bias and the scalars have the type of Z, and alpha is required. See the overload above
+ * for the other parameters.
+ * @tparam InputType Data type of X and Y
+ * @tparam OutputType Data type of Z, deduced from z
+ */
+template <typename InputType,
+          typename IndexType,
+          typename LayoutPolicyX,
+          typename LayoutPolicyY,
+          typename LayoutPolicyZ,
+          typename ScalarIdxType = std::uint32_t,
+          typename ScalarViewType,
+          typename OutputType,
+          typename = std::enable_if_t<
+            !std::is_same_v<InputType, OutputType> &&
+            std::disjunction_v<
+              std::is_same<ScalarViewType, raft::host_scalar_view<OutputType, ScalarIdxType>>,
+              std::is_same<ScalarViewType, raft::device_scalar_view<OutputType, ScalarIdxType>>>>>
+void gemm(raft::resources const& res,
+          raft::device_matrix_view<const InputType, IndexType, LayoutPolicyX> x,
+          raft::device_matrix_view<const InputType, IndexType, LayoutPolicyY> y,
+          raft::device_matrix_view<OutputType, IndexType, LayoutPolicyZ> z,
+          std::optional<ScalarViewType> alpha,
+          std::optional<ScalarViewType> beta                                        = std::nullopt,
+          std::optional<raft::device_vector_view<const OutputType, IndexType>> bias = std::nullopt)
+{
+  detail::gemm(res, x, y, z, alpha, beta, bias);
 }
 
 /**

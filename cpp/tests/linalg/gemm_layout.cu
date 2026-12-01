@@ -193,12 +193,12 @@ template <typename T>
 void gemm_bias_test(int bias_offset)
 {
   raft::resources handle;
-  auto stream       = resource::get_cuda_stream(handle);
-  constexpr int m   = 2;
-  constexpr int n   = 2;
-  constexpr int k   = 3;
-  const float alpha = 2.0f;
-  const float beta  = 3.0f;
+  auto stream     = resource::get_cuda_stream(handle);
+  constexpr int m = 2;
+  constexpr int n = 2;
+  constexpr int k = 3;
+  float alpha     = 2.0f;
+  float beta      = 3.0f;
   // Column-major A = [1 2 3; 4 5 6], B = [7 8; 9 10; 11 12], C = [1 2; 3 4] and bias = [10; 20].
   std::vector<T> a_host;
   std::vector<T> b_host;
@@ -213,10 +213,10 @@ void gemm_bias_test(int bias_offset)
   // alpha * A * B + beta * C = [119 134; 287 320], plus 10 on row 0 and 20 on row 1.
   std::vector<float> expected = {129.0f, 307.0f, 144.0f, 340.0f};
 
-  auto a    = raft::make_device_vector<T>(handle, m * k);
-  auto b    = raft::make_device_vector<T>(handle, k * n);
-  auto c    = raft::make_device_vector<float>(handle, m * n);
-  auto bias = raft::make_device_vector<float>(handle, bias_offset + m);
+  auto a    = raft::make_device_matrix<T, int, raft::col_major>(handle, m, k);
+  auto b    = raft::make_device_matrix<T, int, raft::col_major>(handle, k, n);
+  auto c    = raft::make_device_matrix<float, int, raft::col_major>(handle, m, n);
+  auto bias = raft::make_device_vector<float, int>(handle, bias_offset + m);
   raft::update_device(a.data_handle(), a_host.data(), a_host.size(), stream);
   raft::update_device(b.data_handle(), b_host.data(), b_host.size(), stream);
   raft::update_device(c.data_handle(), c_host.data(), c_host.size(), stream);
@@ -225,21 +225,14 @@ void gemm_bias_test(int bias_offset)
   raft::execute_with_dry_run_check(
     handle,
     [&](raft::resources const& h) {
-      detail::matmul(h,
-                     false,
-                     false,
-                     m,
-                     n,
-                     k,
-                     &alpha,
-                     a.data_handle(),
-                     m,
-                     b.data_handle(),
-                     k,
-                     &beta,
-                     c.data_handle(),
-                     m,
-                     static_cast<const float*>(bias.data_handle() + bias_offset));
+      gemm(h,
+           raft::make_const_mdspan(a.view()),
+           raft::make_const_mdspan(b.view()),
+           c.view(),
+           std::make_optional(raft::make_host_scalar_view(&alpha)),
+           std::make_optional(raft::make_host_scalar_view(&beta)),
+           std::make_optional(
+             raft::make_device_vector_view<const float, int>(bias.data_handle() + bias_offset, m)));
     },
     raft::alloc_behavior::NO_ALLOCATIONS);
 
