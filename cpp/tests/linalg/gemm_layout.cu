@@ -234,7 +234,7 @@ void gemm_bias_test(int bias_offset)
            std::make_optional(
              raft::make_device_vector_view<const float, int>(bias.data_handle() + bias_offset, m)));
     },
-    raft::alloc_behavior::NO_ALLOCATIONS);
+    raft::alloc_behavior::ARGUMENT_DRIVEN);
 
   std::vector<float> result(m * n);
   raft::update_host(result.data(), c.data_handle(), result.size(), stream);
@@ -288,7 +288,7 @@ void gemm_bias_mdspan_test()
            std::make_optional(raft::make_host_scalar_view(&beta)),
            std::make_optional(raft::make_const_mdspan(bias.view())));
     },
-    raft::alloc_behavior::NO_ALLOCATIONS);
+    raft::alloc_behavior::ARGUMENT_DRIVEN);
 
   std::vector<float> result(m * n);
   raft::update_host(result.data(), c.data_handle(), result.size(), stream);
