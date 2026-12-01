@@ -225,22 +225,21 @@ void gemm_bias_test(int bias_offset)
   raft::execute_with_dry_run_check(
     handle,
     [&](raft::resources const& h) {
-      gemm(h,
-           false,
-           false,
-           m,
-           n,
-           k,
-           &alpha,
-           a.data_handle(),
-           m,
-           b.data_handle(),
-           k,
-           &beta,
-           c.data_handle(),
-           m,
-           static_cast<const float*>(bias.data_handle() + bias_offset),
-           resource::get_cuda_stream(h).get());
+      detail::matmul(h,
+                     false,
+                     false,
+                     m,
+                     n,
+                     k,
+                     &alpha,
+                     a.data_handle(),
+                     m,
+                     b.data_handle(),
+                     k,
+                     &beta,
+                     c.data_handle(),
+                     m,
+                     static_cast<const float*>(bias.data_handle() + bias_offset));
     },
     raft::alloc_behavior::NO_ALLOCATIONS);
 
@@ -323,7 +322,6 @@ template <typename S, typename C>
 void gemm_bias_integer_test()
 {
   raft::resources handle;
-  auto stream     = resource::get_cuda_stream(handle);
   constexpr int m = 8;
   constexpr int n = 8;
   constexpr int k = 16;
@@ -333,22 +331,21 @@ void gemm_bias_integer_test()
   auto b          = raft::make_device_vector<int8_t>(handle, k * n);
   auto c          = raft::make_device_vector<C>(handle, m * n);
   auto bias       = raft::make_device_vector<C>(handle, m);
-  EXPECT_THROW(gemm(handle,
-                    false,
-                    false,
-                    m,
-                    n,
-                    k,
-                    &alpha,
-                    static_cast<const int8_t*>(a.data_handle()),
-                    m,
-                    static_cast<const int8_t*>(b.data_handle()),
-                    k,
-                    &beta,
-                    c.data_handle(),
-                    m,
-                    static_cast<const C*>(bias.data_handle()),
-                    stream.get()),
+  EXPECT_THROW(detail::matmul(handle,
+                              false,
+                              false,
+                              m,
+                              n,
+                              k,
+                              &alpha,
+                              static_cast<const int8_t*>(a.data_handle()),
+                              m,
+                              static_cast<const int8_t*>(b.data_handle()),
+                              k,
+                              &beta,
+                              c.data_handle(),
+                              m,
+                              static_cast<const C*>(bias.data_handle())),
                raft::logic_error);
 }
 

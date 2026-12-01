@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION.
  * SPDX-License-Identifier: Apache-2.0
  */
 #pragma once
@@ -27,8 +27,7 @@ void legacy_gemm(raft::resources const& res,
                  const S_T* beta,
                  C_T* C,
                  const int ldc,
-                 cudaStream_t stream,
-                 const C_T* bias = nullptr)
+                 cudaStream_t stream)
 {
   raft::resources res_with_stream{res};
   resource::set_cuda_stream(res_with_stream, stream);
@@ -45,8 +44,7 @@ void legacy_gemm(raft::resources const& res,
                                                        static_cast<uint64_t>(ldb),
                                                        beta,
                                                        C,
-                                                       static_cast<uint64_t>(ldc),
-                                                       bias);
+                                                       static_cast<uint64_t>(ldc));
 }
 
 template <typename A_T, typename B_T, typename C_T, typename S_T>
