@@ -69,56 +69,6 @@ void gemm(raft::resources const& handle,
 }
 
 /**
- * @brief the wrapper of cublas gemm function with a bias
- *  It computes the following equation: C = alpha .* opA(A) * opB(B) + beta .* C + bias
- *
- * @tparam A_t the element type of A
- * @tparam B_t the element type of B
- * @tparam C_t the element type of C
- * @tparam S_t the element type of alpha and beta
- * @tparam DevicePointerMode whether pointers alpha, beta point to device memory
- * @param [in] handle raft handle
- * @param [in] trans_a cublas transpose op for A
- * @param [in] trans_b cublas transpose op for B
- * @param [in] m number of rows of C
- * @param [in] n number of columns of C
- * @param [in] k number of rows of opB(B) / number of columns of opA(A)
- * @param [in] alpha host or device scalar
- * @param [in] A such a matrix that the shape of column-major opA(A) is [m, k]
- * @param [in] lda leading dimension of A
- * @param [in] B such a matrix that the shape of column-major opA(B) is [k, n]
- * @param [in] ldb leading dimension of B
- * @param [in] beta host or device scalar
- * @param [inout] C column-major matrix of size [m, n]
- * @param [in] ldc leading dimension of C
- * @param [in] bias device vector of m elements added to every column of C,
- *   C[i, j] += bias[i], in the GEMM's epilogue (no extra pass over C); nullptr adds nothing.
- *   Not supported for integer C
- * @param [in] stream
- */
-template <typename A_t, typename B_t, typename C_t, typename S_t, bool DevicePointerMode = false>
-void gemm(raft::resources const& handle,
-          const bool trans_a,
-          const bool trans_b,
-          const int m,
-          const int n,
-          const int k,
-          const S_t* alpha,
-          const A_t* A,
-          const int lda,
-          const B_t* B,
-          const int ldb,
-          const S_t* beta,
-          C_t* C,
-          const int ldc,
-          const C_t* bias,
-          cudaStream_t stream)
-{
-  return detail::legacy_gemm(
-    handle, trans_a, trans_b, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc, stream, bias);
-}
-
-/**
  * @brief the wrapper of cublas gemm function
  *  It computes the following equation: D = alpha . opA(A) * opB(B) + beta . C
  * @tparam A_t the element type of A
