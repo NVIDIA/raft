@@ -96,7 +96,7 @@ struct matmul_key_t {
    * Alignment in bytes (capped at 256) of the bias vector added to every column of C
    * (CUBLASLT_EPILOGUE_BIAS), or 0 without a bias. The heuristic picks the algorithm for it.
    */
-  uint32_t bias_alignment = 0;
+  uint32_t bias_alignment{0};
 };
 
 inline auto operator==(const matmul_key_t& a, const matmul_key_t& b) -> bool
@@ -110,7 +110,7 @@ struct matmul_key_hash {
   inline auto operator()(const matmul_key_t& x) const noexcept -> std::size_t
   {
     return x.m * x.n * x.k + x.lda * x.ldb * x.ldc + size_t{x.trans_a} + size_t{x.trans_b} * 2 +
-           x.workspace_budget + size_t{x.bias_alignment} * 4;
+           x.workspace_budget + size_t{x.bias_alignment};
   }
 };
 
