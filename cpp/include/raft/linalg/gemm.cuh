@@ -219,9 +219,9 @@ template <typename InputType,
           typename LayoutPolicyX,
           typename LayoutPolicyY,
           typename LayoutPolicyZ,
+          typename OutputType,
           typename ScalarIdxType  = std::uint32_t,
           typename ScalarViewType = raft::host_scalar_view<OutputType, ScalarIdxType>,
-          typename OutputType,
           typename = std::enable_if_t<std::disjunction_v<
             std::is_same<ScalarViewType, raft::host_scalar_view<OutputType, ScalarIdxType>>,
             std::is_same<ScalarViewType, raft::device_scalar_view<OutputType, ScalarIdxType>>>>>
