@@ -222,9 +222,9 @@ template <typename InputType,
           typename OutputType,
           typename ScalarIdxType  = std::uint32_t,
           typename ScalarViewType = raft::host_scalar_view<OutputType, ScalarIdxType>,
-          typename = std::enable_if_t<std::disjunction_v<
-            std::is_same<ScalarViewType, raft::host_scalar_view<OutputType, ScalarIdxType>>,
-            std::is_same<ScalarViewType, raft::device_scalar_view<OutputType, ScalarIdxType>>>>>
+          typename                = std::enable_if_t<std::disjunction_v<
+                           std::is_same<ScalarViewType, raft::host_scalar_view<OutputType, ScalarIdxType>>,
+                           std::is_same<ScalarViewType, raft::device_scalar_view<OutputType, ScalarIdxType>>>>>
 void gemm(raft::resources const& res,
           raft::device_matrix_view<const InputType, IndexType, LayoutPolicyX> x,
           raft::device_matrix_view<const InputType, IndexType, LayoutPolicyY> y,
