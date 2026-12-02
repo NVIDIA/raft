@@ -19,19 +19,19 @@ namespace detail {
 
 struct sum_tag {};
 
-template <typename InType, typename OutType, int TPB>
-__device__ void reduce(OutType* out, const InType acc, sum_tag)
+template <typename OutType, int TPB>
+__device__ void reduce(OutType* out, const OutType acc, sum_tag)
 {
-  typedef cub::BlockReduce<InType, TPB> BlockReduce;
+  typedef cub::BlockReduce<OutType, TPB> BlockReduce;
   __shared__ typename BlockReduce::TempStorage temp_storage;
   OutType tmp = BlockReduce(temp_storage).Sum(acc);
   if (threadIdx.x == 0) { raft::myAtomicAdd(out, tmp); }
 }
 
-template <typename InType, typename OutType, int TPB, typename ReduceLambda>
-__device__ void reduce(OutType* out, const InType acc, ReduceLambda op)
+template <typename OutType, int TPB, typename ReduceLambda>
+__device__ void reduce(OutType* out, const OutType acc, ReduceLambda op)
 {
-  typedef cub::BlockReduce<InType, TPB> BlockReduce;
+  typedef cub::BlockReduce<OutType, TPB> BlockReduce;
   __shared__ typename BlockReduce::TempStorage temp_storage;
   OutType tmp = BlockReduce(temp_storage).Reduce(acc, op);
   if (threadIdx.x == 0) { raft::myAtomicReduce(out, tmp, op); }
@@ -59,7 +59,7 @@ RAFT_KERNEL mapThenReduceKernel(OutType* out,
 
   __syncthreads();
 
-  reduce<InType, OutType, TPB>(out, acc, op);
+  reduce<OutType, TPB>(out, acc, op);
 }
 
 template <typename InType,
