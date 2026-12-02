@@ -572,9 +572,9 @@ void matmul(raft::resources const& res,
     cache.set(mm_key, mm_desc);
   }
   const auto workspace_size = mm_desc->heuristics.workspaceSize;
-  std::optional<raft::device_vector<char, std::size_t>> workspace;
+  std::optional<raft::device_vector<std::byte, std::size_t>> workspace;
   if (workspace_size > 0) {
-    workspace.emplace(raft::make_device_mdarray<char, std::size_t>(
+    workspace.emplace(raft::make_device_mdarray<std::byte, std::size_t>(
       res,
       resource::get_workspace_resource_ref(res),
       raft::make_extents<std::size_t>(workspace_size)));
