@@ -265,6 +265,7 @@ void gemm(raft::resources const& res,
        LayoutPolicyX,
        LayoutPolicyY,
        LayoutPolicyZ,
+       ValueType,
        ScalarIdxType,
        ScalarViewType>(
     res, raft::make_const_mdspan(x), raft::make_const_mdspan(y), z, alpha, beta, bias);
