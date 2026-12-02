@@ -242,30 +242,33 @@ void gemm(raft::resources const& res,
  * Inputs are only read. Prefer the const-input overload, using raft::make_const_mdspan
  * when needed. See that overload for parameter documentation.
  */
-template <typename ValueType,
+template <typename InputType,
           typename IndexType,
           typename LayoutPolicyX,
           typename LayoutPolicyY,
           typename LayoutPolicyZ,
+          typename OutputType,
           typename ScalarIdxType  = std::uint32_t,
-          typename ScalarViewType = raft::host_scalar_view<ValueType, ScalarIdxType>,
-          typename                = std::enable_if_t<std::disjunction_v<
-                           std::is_same<ScalarViewType, raft::host_scalar_view<ValueType, ScalarIdxType>>,
-                           std::is_same<ScalarViewType, raft::device_scalar_view<ValueType, ScalarIdxType>>>>>
+          typename ScalarViewType = raft::host_scalar_view<OutputType, ScalarIdxType>,
+          typename                = std::enable_if_t<std::conjunction_v<
+                           std::negation<std::is_const<InputType>>,
+                           std::disjunction<
+                             std::is_same<ScalarViewType, raft::host_scalar_view<OutputType, ScalarIdxType>>,
+                             std::is_same<ScalarViewType, raft::device_scalar_view<OutputType, ScalarIdxType>>>>>>
 void gemm(raft::resources const& res,
-          raft::device_matrix_view<ValueType, IndexType, LayoutPolicyX> x,
-          raft::device_matrix_view<ValueType, IndexType, LayoutPolicyY> y,
-          raft::device_matrix_view<ValueType, IndexType, LayoutPolicyZ> z,
-          std::optional<ScalarViewType> alpha                                      = std::nullopt,
-          std::optional<ScalarViewType> beta                                       = std::nullopt,
-          std::optional<raft::device_vector_view<const ValueType, IndexType>> bias = std::nullopt)
+          raft::device_matrix_view<InputType, IndexType, LayoutPolicyX> x,
+          raft::device_matrix_view<InputType, IndexType, LayoutPolicyY> y,
+          raft::device_matrix_view<OutputType, IndexType, LayoutPolicyZ> z,
+          std::optional<ScalarViewType> alpha                                       = std::nullopt,
+          std::optional<ScalarViewType> beta                                        = std::nullopt,
+          std::optional<raft::device_vector_view<const OutputType, IndexType>> bias = std::nullopt)
 {
-  gemm<ValueType,
+  gemm<InputType,
        IndexType,
        LayoutPolicyX,
        LayoutPolicyY,
        LayoutPolicyZ,
-       ValueType,
+       OutputType,
        ScalarIdxType,
        ScalarViewType>(
     res, raft::make_const_mdspan(x), raft::make_const_mdspan(y), z, alpha, beta, bias);
