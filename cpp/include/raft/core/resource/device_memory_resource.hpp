@@ -201,7 +201,7 @@ inline auto get_workspace_resource(resources const& res) -> rmm::mr::limiting_re
 }
 
 /**
- * @brief Get the workspace as a non-owning device_async_resource_ref.
+ * @brief Get the workspace as a non-owning cuda::mr::device_resource_ref.
  *
  * @param res raft resources object for managing resources
  * @return non-owning reference to the workspace device memory resource
@@ -304,7 +304,7 @@ inline void set_workspace_to_global_resource(
 };
 
 /**
- * @brief Get the large workspace as a non-owning device_async_resource_ref.
+ * @brief Get the large workspace as a non-owning cuda::mr::device_resource_ref.
  *
  * @param res raft resources object for managing resources
  * @return non-owning reference to the large workspace device memory resource
