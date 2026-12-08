@@ -72,7 +72,7 @@ RAFT contains low-level primitives for accelerating applications and workflows. 
 ### Memory Management
 
 RAFT uses memory resources for managing device memory. RAFT can use memory resources from CCCL or NVIDIA RMM,
-defined as either `cuda::mr::resource_ref<cuda::mr::device_accessible>` or `rmm::device_async_resource_ref`.
+referenced via `cuda::mr::device_resource_ref`.
 
 ### Multi-dimensional Arrays
 
