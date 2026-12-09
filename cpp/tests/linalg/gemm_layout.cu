@@ -5,6 +5,7 @@
 
 #include "../test_utils.cuh"
 
+#include <raft/core/device_mdarray.hpp>
 #include <raft/core/resource/cuda_stream.hpp>
 #include <raft/linalg/gemm.cuh>
 #include <raft/random/rng.cuh>
@@ -129,7 +130,7 @@ class GemmLayoutTest : public ::testing::TestWithParam<GemmLayoutInputs<T>> {
           gemm(h, x_view_row_major, y_view_row_major, z_view_row_major);
         }
       },
-      raft::alloc_behavior::NO_ALLOCATIONS);
+      raft::alloc_behavior::ARGUMENT_DRIVEN);
 
     resource::sync_stream(handle);
 
@@ -184,6 +185,172 @@ TEST_P(GemmLayoutTestD, Result)
 INSTANTIATE_TEST_SUITE_P(GemmLayoutTests, GemmLayoutTestF, ::testing::ValuesIn(inputsf));
 
 INSTANTIATE_TEST_SUITE_P(GemmLayoutTests, GemmLayoutTestD, ::testing::ValuesIn(inputsd));
+
+// C = alpha * A * B + beta * C + bias, with bias[i] added to row i of C (the cuBLASLt bias
+// epilogue), for A and B of type T: float, or half with float accumulation and output. The bias
+// starts bias_offset elements into its buffer, so an odd offset leaves it only 4-byte aligned.
+template <typename T>
+void gemm_bias_test(int bias_offset)
+{
+  raft::resources handle;
+  auto stream     = resource::get_cuda_stream(handle);
+  constexpr int m = 2;
+  constexpr int n = 2;
+  constexpr int k = 3;
+  float alpha     = 2.0f;
+  float beta      = 3.0f;
+  // Column-major A = [1 2 3; 4 5 6], B = [7 8; 9 10; 11 12], C = [1 2; 3 4] and bias = [10; 20].
+  std::vector<T> a_host;
+  std::vector<T> b_host;
+  for (float v : {1.0f, 4.0f, 2.0f, 5.0f, 3.0f, 6.0f}) {
+    a_host.push_back(T(v));
+  }
+  for (float v : {7.0f, 9.0f, 11.0f, 8.0f, 10.0f, 12.0f}) {
+    b_host.push_back(T(v));
+  }
+  std::vector<float> c_host    = {1.0f, 3.0f, 2.0f, 4.0f};
+  std::vector<float> bias_host = {10.0f, 20.0f};
+  // alpha * A * B + beta * C = [119 134; 287 320], plus 10 on row 0 and 20 on row 1.
+  std::vector<float> expected = {129.0f, 307.0f, 144.0f, 340.0f};
+
+  auto a    = raft::make_device_matrix<T, int, raft::col_major>(handle, m, k);
+  auto b    = raft::make_device_matrix<T, int, raft::col_major>(handle, k, n);
+  auto c    = raft::make_device_matrix<float, int, raft::col_major>(handle, m, n);
+  auto bias = raft::make_device_vector<float, int>(handle, bias_offset + m);
+  raft::update_device(a.data_handle(), a_host.data(), a_host.size(), stream);
+  raft::update_device(b.data_handle(), b_host.data(), b_host.size(), stream);
+  raft::update_device(c.data_handle(), c_host.data(), c_host.size(), stream);
+  raft::update_device(bias.data_handle() + bias_offset, bias_host.data(), bias_host.size(), stream);
+
+  raft::execute_with_dry_run_check(
+    handle,
+    [&](raft::resources const& h) {
+      gemm(h,
+           raft::make_const_mdspan(a.view()),
+           raft::make_const_mdspan(b.view()),
+           c.view(),
+           std::make_optional(raft::make_host_scalar_view(&alpha)),
+           std::make_optional(raft::make_host_scalar_view(&beta)),
+           std::make_optional(
+             raft::make_device_vector_view<const float, int>(bias.data_handle() + bias_offset, m)));
+    },
+    raft::alloc_behavior::ARGUMENT_DRIVEN);
+
+  std::vector<float> result(m * n);
+  raft::update_host(result.data(), c.data_handle(), result.size(), stream);
+  resource::sync_stream(handle);
+  for (int i = 0; i < m * n; ++i) {
+    EXPECT_FLOAT_EQ(result[i], expected[i]) << "Mismatch at index " << i;
+  }
+}
+
+// The mdspan overload adds the bias along the leading dimension of Z's storage: bias[i] to row i
+// of a col-major Z and bias[j] to column j of a row-major Z.
+template <typename LayoutPolicyZ>
+void gemm_bias_mdspan_test()
+{
+  raft::resources handle;
+  auto stream     = resource::get_cuda_stream(handle);
+  constexpr int m = 2;
+  constexpr int n = 2;
+  constexpr int k = 3;
+  float alpha     = 2.0f;
+  float beta      = 3.0f;
+  // A = [1 2 3; 4 5 6], B = [7 8; 9 10; 11 12], C = [1 2; 3 4] and bias = [10; 20].
+  // alpha * A * B + beta * C = [119 134; 287 320].
+  constexpr bool kZColMajor    = std::is_same_v<LayoutPolicyZ, raft::col_major>;
+  std::vector<float> a_host    = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f};
+  std::vector<float> b_host    = {7.0f, 8.0f, 9.0f, 10.0f, 11.0f, 12.0f};
+  std::vector<float> bias_host = {10.0f, 20.0f};
+  std::vector<float> c_host    = kZColMajor ? std::vector<float>{1.0f, 3.0f, 2.0f, 4.0f}
+                                            : std::vector<float>{1.0f, 2.0f, 3.0f, 4.0f};
+  // In storage order: [129 144; 307 340] col-major, [129 154; 297 340] row-major.
+  std::vector<float> expected = kZColMajor ? std::vector<float>{129.0f, 307.0f, 144.0f, 340.0f}
+                                           : std::vector<float>{129.0f, 154.0f, 297.0f, 340.0f};
+
+  auto a    = raft::make_device_matrix<float, int>(handle, m, k);
+  auto b    = raft::make_device_matrix<float, int>(handle, k, n);
+  auto c    = raft::make_device_matrix<float, int, LayoutPolicyZ>(handle, m, n);
+  auto bias = raft::make_device_vector<float, int>(handle, kZColMajor ? m : n);
+  raft::update_device(a.data_handle(), a_host.data(), a_host.size(), stream);
+  raft::update_device(b.data_handle(), b_host.data(), b_host.size(), stream);
+  raft::update_device(c.data_handle(), c_host.data(), c_host.size(), stream);
+  raft::update_device(bias.data_handle(), bias_host.data(), bias_host.size(), stream);
+
+  raft::execute_with_dry_run_check(
+    handle,
+    [&](raft::resources const& h) {
+      gemm(h,
+           raft::make_const_mdspan(a.view()),
+           raft::make_const_mdspan(b.view()),
+           c.view(),
+           std::make_optional(raft::make_host_scalar_view(&alpha)),
+           std::make_optional(raft::make_host_scalar_view(&beta)),
+           std::make_optional(raft::make_const_mdspan(bias.view())));
+    },
+    raft::alloc_behavior::ARGUMENT_DRIVEN);
+
+  std::vector<float> result(m * n);
+  raft::update_host(result.data(), c.data_handle(), result.size(), stream);
+  resource::sync_stream(handle);
+  for (int i = 0; i < m * n; ++i) {
+    EXPECT_FLOAT_EQ(result[i], expected[i]) << "Mismatch at index " << i;
+  }
+}
+
+TEST(GemmBias, Float)
+{
+  gemm_bias_test<float>(0);
+  gemm_bias_test<float>(1);
+}
+
+TEST(GemmBias, Half)
+{
+  gemm_bias_test<half>(0);
+  gemm_bias_test<half>(1);
+}
+
+// cuBLASLt has no bias epilogue for the integer GEMMs, so a bias with an integer C is rejected.
+template <typename S, typename C>
+void gemm_bias_integer_test()
+{
+  raft::resources handle;
+  constexpr int m = 8;
+  constexpr int n = 8;
+  constexpr int k = 16;
+  S alpha         = 1;
+  S beta          = 0;
+  auto a          = raft::make_device_vector<int8_t>(handle, m * k);
+  auto b          = raft::make_device_vector<int8_t>(handle, k * n);
+  auto c          = raft::make_device_vector<C>(handle, m * n);
+  auto bias       = raft::make_device_vector<C>(handle, m);
+  EXPECT_THROW(detail::matmul(handle,
+                              false,
+                              false,
+                              m,
+                              n,
+                              k,
+                              &alpha,
+                              static_cast<const int8_t*>(a.data_handle()),
+                              m,
+                              static_cast<const int8_t*>(b.data_handle()),
+                              k,
+                              &beta,
+                              c.data_handle(),
+                              m,
+                              static_cast<const C*>(bias.data_handle())),
+               raft::logic_error);
+}
+
+TEST(GemmBias, IntegerOutputThrows)
+{
+  gemm_bias_integer_test<int32_t, int32_t>();
+  gemm_bias_integer_test<float, int8_t>();
+}
+
+TEST(GemmBias, MdspanColMajor) { gemm_bias_mdspan_test<raft::col_major>(); }
+
+TEST(GemmBias, MdspanRowMajor) { gemm_bias_mdspan_test<raft::row_major>(); }
 
 }  // end namespace linalg
 }  // end namespace raft
