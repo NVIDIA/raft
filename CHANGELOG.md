@@ -1,3 +1,59 @@
+# raft 26.12.00 (9 Dec 2026)
+
+### 🚨 Breaking Changes
+### 🐛 Bug Fixes
+* Fix per-cluster std indexing in make_blobs by @NIne-WIngEd in https://github.com/NVIDIA/raft/pull/3170
+* Align CUDA bindings minimums with RMM by @vyasr in https://github.com/NVIDIA/raft/pull/3180
+* Declare libgomp as a libraft and libraft-tests host dependency by @divyegala in https://github.com/NVIDIA/raft/pull/3185
+* Fix memory_type_from_pointer for pinned, HMM and ATS memory by @robertmaynard in https://github.com/NVIDIA/raft/pull/3186
+* Fix transpose and gemm const input by @aamijar in https://github.com/NVIDIA/raft/pull/3201
+* Keep uniform half random values in [0, 1) by @ViderStar in https://github.com/NVIDIA/raft/pull/3190
+* [26.12] Backport deterministic few-keys row reduction (#3202) by @csadorf in https://github.com/NVIDIA/raft/pull/3210
+* Avoid CMake 4.5 CUDA target export incompatibility by @vyasr in https://github.com/NVIDIA/raft/pull/3214
+### 📖 Documentation
+* Move to NVIDIA branding by @divyegala in https://github.com/NVIDIA/raft/pull/3173
+* Update docs to match actual project requirements by @robertmaynard in https://github.com/NVIDIA/raft/pull/3179
+### 🚀 New Features
+* Allow overriding build type via env var by @achirkin in https://github.com/NVIDIA/raft/pull/3161
+* Batched NNLS solver by @achirkin in https://github.com/NVIDIA/raft/pull/3204
+### 🛠️ Improvements
+* Update pip devcontainers to UCX 1.21 by @bdice in https://github.com/NVIDIA/raft/pull/3146
+* docs-build: switch to RTX Pro 6000 by @jameslamb in https://github.com/NVIDIA/raft/pull/3147
+* CI: Use isolated build for all wheel packages by @robertmaynard in https://github.com/NVIDIA/raft/pull/3139
+* RM unused version-map parameter from GHA workflows by @josephine-wolf-oberholtzer in https://github.com/NVIDIA/raft/pull/3156
+* Use new `verify-dependencies` hook from pre-commit-hooks by @KyleFromNVIDIA in https://github.com/NVIDIA/raft/pull/3157
+* Update Doxygen to 1.18.0 by @vuule in https://github.com/NVIDIA/raft/pull/3155
+* Remove remaining rmm/cuda_stream_view.hpp includes by @bdice in https://github.com/NVIDIA/raft/pull/3163
+* Raise libraft wheel compressed size limit to 26Mi by @bdice in https://github.com/NVIDIA/raft/pull/3164
+* ci: use proxy cache for pypi.anaconda.org, remove pip indices from dependencies.yaml by @jameslamb in https://github.com/NVIDIA/raft/pull/3167
+* Avoid unintended FP64 promotion in float kernels by @maxwbuckley in https://github.com/NVIDIA/raft/pull/3133
+* Performance improvements to sparse MST solver by @alexfallin in https://github.com/NVIDIA/raft/pull/3118
+* Drop Python 3.11 support by @jameslamb in https://github.com/NVIDIA/raft/pull/3172
+* Use latest rattler-build for conda packaging by @vyasr in https://github.com/NVIDIA/raft/pull/3174
+* Pass stream to rmm::exec_policy in mdarray test by @bdice in https://github.com/NVIDIA/raft/pull/3175
+* Remove temporary rattler-build installer by @vyasr in https://github.com/NVIDIA/raft/pull/3177
+* K-selection Determinism: break a k-selection tie by @mnorris11 in https://github.com/NVIDIA/raft/pull/3158
+* Use new `constraints` type from DFG by @KyleFromNVIDIA in https://github.com/NVIDIA/raft/pull/3188
+* Remove `constraints` argument from `rapids-generate-pip-constraints` by @KyleFromNVIDIA in https://github.com/NVIDIA/raft/pull/3191
+* Remove CI telemetry setup and reporting by @msarahan in https://github.com/NVIDIA/raft/pull/3182
+* Avoid leaking cuRAND tables through RNG headers by @divyegala in https://github.com/NVIDIA/raft/pull/3189
+* Build and test with CUDA 13.4.3 by @jameslamb in https://github.com/NVIDIA/raft/pull/3196
+* remove run-clang-compile.py by @jameslamb in https://github.com/NVIDIA/raft/pull/3197
+* ci: Revert matrix_type overrides in for CUDA 13.4 by @jameslamb in https://github.com/NVIDIA/raft/pull/3198
+* Use rapids-github-fetch in ci/check_style.sh by @bdice in https://github.com/NVIDIA/raft/pull/3181
+* Optimize sum_rows_by_key() kernel by @huuanhhuyn in https://github.com/NVIDIA/raft/pull/3176
+* Seed pre-commit cache from main builds by @bdice in https://github.com/NVIDIA/raft/pull/3166
+* Update pip devcontainers to UCX 1.21.1 by @jameslamb in https://github.com/NVIDIA/raft/pull/3219
+
+## New Contributors
+* @vuule made their first contribution in https://github.com/NVIDIA/raft/pull/3155
+* @NIne-WIngEd made their first contribution in https://github.com/NVIDIA/raft/pull/3170
+* @alexfallin made their first contribution in https://github.com/NVIDIA/raft/pull/3118
+* @mnorris11 made their first contribution in https://github.com/NVIDIA/raft/pull/3158
+* @ViderStar made their first contribution in https://github.com/NVIDIA/raft/pull/3190
+
+**Full Changelog**: https://github.com/NVIDIA/raft/compare/v26.12.00a...release/26.12
+
 # raft 26.10.00 (7 Oct 2026)
 
 ### 🚨 Breaking Changes
