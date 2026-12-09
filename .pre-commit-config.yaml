@@ -145,6 +145,7 @@ repos:
             cpp/include/raft/core/detail/mdspan_numpy_serializer[.]hpp$
           )
       - id: verify-alpha-spec
+        args: ["--fix", "--mode", "release"]
       - id: verify-codeowners
         args: [--fix, --org=NVIDIA, --project-prefix=raft]
       - id: verify-hardcoded-version
