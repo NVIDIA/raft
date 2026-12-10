@@ -97,22 +97,39 @@ struct matmul_key_t {
    * (CUBLASLT_EPILOGUE_BIAS), or 0 without a bias. The heuristic picks the algorithm for it.
    */
   uint32_t bias_alignment{0};
+  /**
+   * Alignment in bytes (capped at 256) of the A, B and C pointers. The heuristic only returns
+   * algorithms that work for these alignments (CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_*_BYTES).
+   */
+  uint32_t a_alignment{256};
+  uint32_t b_alignment{256};
+  uint32_t c_alignment{256};
 };
 
 inline auto operator==(const matmul_key_t& a, const matmul_key_t& b) -> bool
 {
   return a.m == b.m && a.n == b.n && a.k == b.k && a.lda == b.lda && a.ldb == b.ldb &&
          a.ldc == b.ldc && a.trans_a == b.trans_a && a.trans_b == b.trans_b &&
-         a.workspace_budget == b.workspace_budget && a.bias_alignment == b.bias_alignment;
+         a.workspace_budget == b.workspace_budget && a.bias_alignment == b.bias_alignment &&
+         a.a_alignment == b.a_alignment && a.b_alignment == b.b_alignment &&
+         a.c_alignment == b.c_alignment;
 }
 
 struct matmul_key_hash {
   inline auto operator()(const matmul_key_t& x) const noexcept -> std::size_t
   {
     return x.m * x.n * x.k + x.lda * x.ldb * x.ldc + size_t{x.trans_a} + size_t{x.trans_b} * 2 +
-           x.workspace_budget + size_t{x.bias_alignment};
+           x.workspace_budget + size_t{x.bias_alignment} + size_t{x.a_alignment} +
+           size_t{x.b_alignment} + size_t{x.c_alignment};
   }
 };
+
+/** Alignment in bytes of @p ptr: lowest set bit of its address, capped at 256 (0 for nullptr). */
+inline auto get_pointer_alignment(const void* ptr) noexcept -> uint32_t
+{
+  const auto address = reinterpret_cast<uintptr_t>(ptr);
+  return static_cast<uint32_t>(std::min<uintptr_t>(address & (~address + 1), 256));
+}
 
 /**
  * cuBLASLt 13.6.0, shipped with CUDA 13.3, may select algorithm 68 once A's physical span reaches
@@ -321,6 +338,17 @@ struct matmul_desc {
                                                          CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
                                                          &args.workspace_budget,
                                                          sizeof(args.workspace_budget)));
+    // An alignment of 0 (a null pointer) keeps cuBLASLt's default of 256 bytes.
+    const auto set_min_alignment = [&](cublasLtMatmulPreferenceAttributes_t attribute,
+                                       uint32_t alignment) {
+      if (alignment == 0) { return; }
+      RAFT_CUBLAS_TRY(
+        cublasLtMatmulPreferenceSetAttribute(preference, attribute, &alignment, sizeof(alignment)));
+    };
+    set_min_alignment(CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_A_BYTES, args.a_alignment);
+    set_min_alignment(CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_B_BYTES, args.b_alignment);
+    set_min_alignment(CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_C_BYTES, args.c_alignment);
+    set_min_alignment(CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_D_BYTES, args.c_alignment);
     const auto query_heuristic = [&](cublasLtMatrixLayout_t a_layout,
                                      cublasLtMatrixLayout_t c_layout) {
       RAFT_CUBLAS_TRY(cublasLtMatmulAlgoGetHeuristic(resource::get_cublaslt_handle(res),
@@ -559,11 +587,19 @@ void matmul(raft::resources const& res,
   std::shared_ptr<matmul_desc> mm_desc{nullptr};
   const uint64_t workspace_budget = std::min<std::uint64_t>(
     resource::get_cublaslt_workspace_size(res), resource::get_workspace_free_bytes(res));
-  // The bias pointer's alignment is the lowest set bit of its address (0 for nullptr).
-  const auto bias_address = reinterpret_cast<uintptr_t>(bias);
-  const auto bias_alignment =
-    static_cast<uint32_t>(std::min<uintptr_t>(bias_address & (~bias_address + 1), 256));
-  matmul_key_t mm_key{m, n, k, lda, ldb, ldc, trans_a, trans_b, workspace_budget, bias_alignment};
+  matmul_key_t mm_key{m,
+                      n,
+                      k,
+                      lda,
+                      ldb,
+                      ldc,
+                      trans_a,
+                      trans_b,
+                      workspace_budget,
+                      get_pointer_alignment(bias),
+                      get_pointer_alignment(a_ptr),
+                      get_pointer_alignment(b_ptr),
+                      get_pointer_alignment(c_ptr)};
   auto& cache =
     resource::get_custom_resource<matmul_cache<S, A, B, C, DevicePointerMode>>(res)->value;
   if (!cache.get(mm_key, &mm_desc)) {
