@@ -21,6 +21,8 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
+#include <cstdint>
 #include <limits>
 
 namespace raft {
@@ -123,6 +125,44 @@ TEST_P(MapReduceTestDD, Result)
     out_ref.data(), out.data(), params.len, CompareApprox<double>(params.tolerance), stream));
 }
 INSTANTIATE_TEST_SUITE_P(MapReduceTests, MapReduceTestDD, ::testing::ValuesIn(inputsd));
+
+TEST(MapReduceMixedTypeTest, SumUsesOutputType)
+{
+  raft::resources handle;
+  auto stream = resource::get_cuda_stream(handle);
+
+  constexpr int len        = 257;
+  constexpr int multiplier = 257;
+  std::array<std::uint8_t, len> values;
+  values.fill(1);
+  rmm::device_uvector<std::uint8_t> input(len, stream);
+  rmm::device_scalar<int> output(stream);
+  raft::update_device(input.data(), values.data(), values.size(), stream);
+
+  mapThenSumReduce(
+    output.data(), len, raft::mul_const_op<int>{multiplier}, stream.get(), input.data());
+
+  EXPECT_EQ(output.value(stream), len * multiplier);
+}
+
+TEST(MapReduceMixedTypeTest, MinUsesOutputTypeForNeutral)
+{
+  raft::resources handle;
+  auto stream = resource::get_cuda_stream(handle);
+
+  const std::int8_t value = 2;
+  rmm::device_scalar<std::int8_t> input(value, stream);
+  rmm::device_scalar<int> output(stream);
+
+  map_reduce(handle,
+             raft::make_device_vector_view<const std::int8_t>(input.data(), 1),
+             raft::make_device_scalar_view(output.data()),
+             std::numeric_limits<int>::max(),
+             raft::identity_op{},
+             cuda::minimum{});
+
+  EXPECT_EQ(output.value(stream), 2);
+}
 
 template <typename T>
 class MapGenericReduceTest : public ::testing::Test {
