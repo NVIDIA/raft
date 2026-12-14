@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2024-2026, NVIDIA CORPORATION.
+ * SPDX-FileCopyrightText: Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -18,7 +18,11 @@
 namespace raft {
 namespace cache {
 
-/** Associative cache with least recently used replacement policy. */
+/**
+ * Associative cache with least recently used replacement policy.
+ * The cache is thread-safe and is meant to be used when it is safe to occasionally
+ * create duplicate values under concurrency.
+ */
 template <typename K,
           typename HashK = std::hash<K>,
           typename EqK   = std::equal_to<K>,
@@ -37,35 +41,52 @@ class lru {
     RAFT_EXPECTS(size >= 1, "The cache must fit at least one record.");
   }
 
+  /**
+   * Insert @p key even when it is already present.
+   *
+   * Use this when destroying a duplicate immediately costs more than an extra slot.
+   * A second `set` of the same key occupies another slot; `get` returns the
+   * newest one. An evicted record is destroyed after the cache mutex is released.
+   */
   void set(const K& key, const Values&... values)
   {
-    std::lock_guard<std::mutex> guard(lock_);
-    auto pos  = root_;
-    auto prev = root_;
-    while (true) {
-      auto next = order_[pos];
-      if (next >= size_ || !data_[pos].has_value()) { break; }
-      prev = pos;
-      pos  = next;
-    }
-    update_lru(prev, pos);
-    data_[pos].emplace(key, values...);
+    // C++17 elides this prvalue into `retired`, so the evicted record is destroyed after `guard`.
+    [[maybe_unused]] auto retired = [&] {
+      std::lock_guard<std::mutex> guard(lock_);
+      return insert(key, values...);
+    }();
+  }
+
+  /**
+   * Copy the cached record for @p key into @p values, or insert @p values when @p key is absent.
+   *
+   * Use this when an extra slot costs more than destroying a duplicate immediately, for example
+   * plain values. Returns @c true when the key was already present, matching @c get. The previous
+   * argument values, and any evicted record, are destroyed after the cache mutex is released.
+   */
+  auto get_or_set(const K& key, Values&... values) -> bool
+  {
+    std::optional<std::tuple<K, Values...>> found;
+    // Same elision as `set`: `retired` outlives the mutex.
+    [[maybe_unused]] auto retired = [&] {
+      std::lock_guard<std::mutex> guard(lock_);
+      if (const auto* val = find(key)) {
+        found = *val;
+        return std::optional<std::tuple<K, Values...>>{};
+      }
+      return insert(key, values...);
+    }();
+    if (!found.has_value()) { return false; }
+    set_values(*found, &values..., std::index_sequence_for<Values...>());
+    return true;
   }
 
   auto get(const K& key, Values*... values) -> bool
   {
     std::lock_guard<std::mutex> guard(lock_);
-    auto pos  = root_;
-    auto prev = root_;
-    while (pos < size_ && data_[pos].has_value()) {
-      auto& val = data_[pos].value();
-      if (std::get<0>(val) == key) {
-        update_lru(prev, pos);
-        set_values(val, values..., std::index_sequence_for<Values...>());
-        return true;
-      }
-      prev = pos;
-      pos  = order_[pos];
+    if (const auto* val = find(key)) {
+      set_values(*val, values..., std::index_sequence_for<Values...>());
+      return true;
     }
     return false;
   }
@@ -85,6 +106,41 @@ class lru {
       order_[pos]  = root_;
       root_        = pos;
     }
+  }
+
+  // Pointer remains valid until the mutex is released.
+  inline auto find(const K& key) -> std::tuple<K, Values...>*
+  {
+    auto pos  = root_;
+    auto prev = root_;
+    while (pos < size_ && data_[pos].has_value()) {
+      auto& val = data_[pos].value();
+      if (std::get<0>(val) == key) {
+        update_lru(prev, pos);
+        return &data_[pos].value();
+      }
+      prev = pos;
+      pos  = order_[pos];
+    }
+    return nullptr;
+  }
+
+  inline auto insert(const K& key, const Values&... values)
+    -> std::optional<std::tuple<K, Values...>>
+  {
+    auto pos  = root_;
+    auto prev = root_;
+    while (true) {
+      auto next = order_[pos];
+      if (next >= size_ || !data_[pos].has_value()) { break; }
+      prev = pos;
+      pos  = next;
+    }
+    update_lru(prev, pos);
+    // Named return: NRVO constructs this optional in the caller's `retired`.
+    auto retired = std::move(data_[pos]);
+    data_[pos].emplace(key, values...);
+    return retired;
   }
 
   template <size_t... Is>

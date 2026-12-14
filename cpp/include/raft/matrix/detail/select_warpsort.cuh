@@ -1021,7 +1021,7 @@ static auto calc_optimal_params(raft::resources const& res, int k, int block_siz
   if (!cache.get(key, &val)) {
     val = launch_setup<WarpSortClass, T, IdxT, select::dense_layout<IdxT>>::calc_optimal_params(
       k, block_size_limit);
-    cache.set(key, val);
+    cache.get_or_set(key, val);
   }
   return val;
 }
