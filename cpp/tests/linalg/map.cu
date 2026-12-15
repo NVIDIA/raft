@@ -24,6 +24,9 @@
 
 #include <gtest/gtest.h>
 
+#include <limits>
+#include <vector>
+
 namespace raft {
 namespace linalg {
 
@@ -479,6 +482,105 @@ const std::vector<MapInputs<KVP16, int>> inputs_kvp16_i32 = {
   {KVP16{0, 0.00000001}, 1024 * 1024, 1234ULL, KVP16{10, 1.5}}};
 MAP_TEST_KVP((MapTest<KVP16, int>), MapTestKVP16_i32, KVP16, inputs_kvp16_i32);
 MAP_TEST_KVP((MapOffsetTest<KVP16, int>), MapOffsetTestKVP16_i32, KVP16, inputs_kvp16_i32);
+
+struct LargeInt32ExpectedOp {
+  __host__ __device__ uint8_t operator()(int idx) const
+  {
+    return static_cast<uint8_t>((idx ^ (idx >> 16)) & 0xff);
+  }
+};
+
+struct LargeInt32XorOp {
+  __device__ uint8_t operator()(int idx, uint8_t v) const
+  {
+    return static_cast<uint8_t>(((idx ^ (idx >> 16)) & 0xff) ^ v);
+  }
+};
+
+TEST(MapTests, LargeInt32LengthNoOverflow)
+{
+  size_t free_mem  = 0;
+  size_t total_mem = 0;
+  RAFT_CUDA_TRY(cudaMemGetInfo(&free_mem, &total_mem));
+  constexpr size_t kMinRequiredBytes = 5ULL << 30;
+  if (free_mem < kMinRequiredBytes) {
+    GTEST_SKIP() << "Insufficient GPU memory for int32-max test";
+  }
+
+  raft::resources handle;
+  cudaStream_t stream = resource::get_cuda_stream(handle).get();
+
+  constexpr int kIntMax = std::numeric_limits<int>::max();
+  rmm::device_uvector<uint8_t> buf(static_cast<size_t>(kIntMax) + 16, stream);
+
+  LargeInt32ExpectedOp expected_val{};
+
+  auto check_samples = [&](const uint8_t* ptr, int len) {
+    std::vector<int> indices = {0, 1, 15, 16, 17, 1000000000, 1800000000};
+    for (int tail = std::max(0, len - 32); tail < len; ++tail) {
+      indices.push_back(tail);
+    }
+    for (int idx : indices) {
+      uint8_t actual = 0;
+      RAFT_CUDA_TRY(cudaMemcpyAsync(
+        &actual, ptr + static_cast<size_t>(idx), sizeof(uint8_t), cudaMemcpyDeviceToHost, stream));
+      RAFT_CUDA_TRY(cudaStreamSynchronize(stream));
+      ASSERT_EQ(actual, expected_val(idx)) << "Mismatch at idx=" << idx << " len=" << len;
+    }
+  };
+
+  // Case 1: aligned R=16 at INT_MAX (exercises remain_i and offset + R bounds)
+  {
+    auto view = raft::make_device_vector_view<uint8_t, int>(buf.data(), kIntMax);
+    map_offset(handle, view, expected_val);
+    RAFT_CUDA_TRY(cudaStreamSynchronize(stream));
+    check_samples(buf.data(), kIntMax);
+  }
+
+  // Case 2: unaligned R=16 with skip_cnt_left=15 near INT_MAX
+  {
+    constexpr int len = kIntMax - 1;
+    auto view         = raft::make_device_vector_view<uint8_t, int>(buf.data() + 1, len);
+    map_offset(handle, view, expected_val);
+    RAFT_CUDA_TRY(cudaStreamSynchronize(stream));
+    check_samples(buf.data() + 1, len);
+  }
+
+  // Case 3: non-block-multiple length where trailing threads have tid * R > INT_MAX
+  {
+    constexpr int len = kIntMax - 47;
+    auto view         = raft::make_device_vector_view<uint8_t, int>(buf.data(), len);
+    map_offset(handle, view, expected_val);
+    RAFT_CUDA_TRY(cudaStreamSynchronize(stream));
+    check_samples(buf.data(), len);
+  }
+
+  // Case 4: R=1 path via misaligned input/output near INT_MAX (exercises launch block/thread calc)
+  {
+    constexpr int len = kIntMax - 1;
+    rmm::device_uvector<uint8_t> in_buf(static_cast<size_t>(len) + 1, stream);
+    RAFT_CUDA_TRY(cudaMemsetAsync(in_buf.data(), 3, in_buf.size(), stream));
+    auto out_view = raft::make_device_vector_view<uint8_t, int>(buf.data(), len);
+    auto in_view  = raft::make_device_vector_view<const uint8_t, int>(in_buf.data() + 1, len);
+    map_offset(handle, out_view, LargeInt32XorOp{}, in_view);
+    RAFT_CUDA_TRY(cudaStreamSynchronize(stream));
+
+    uint8_t first = 0, last = 0;
+    RAFT_CUDA_TRY(cudaMemcpyAsync(&first, buf.data(), 1, cudaMemcpyDeviceToHost, stream));
+    RAFT_CUDA_TRY(cudaMemcpyAsync(
+      &last, buf.data() + static_cast<size_t>(len - 1), 1, cudaMemcpyDeviceToHost, stream));
+    RAFT_CUDA_TRY(cudaStreamSynchronize(stream));
+    ASSERT_EQ(first, static_cast<uint8_t>(expected_val(0) ^ 3));
+    ASSERT_EQ(last, static_cast<uint8_t>(expected_val(len - 1) ^ 3));
+  }
+
+  // Case 5: empty input is a safe no-op
+  {
+    auto view = raft::make_device_vector_view<uint8_t, int>(buf.data(), 0);
+    map_offset(handle, view, expected_val);
+    RAFT_CUDA_TRY(cudaStreamSynchronize(stream));
+  }
+}
 
 }  // namespace linalg
 }  // namespace raft
