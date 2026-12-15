@@ -49,9 +49,8 @@ RAFT_KERNEL __launch_bounds__(Policy::ThreadsPerBlock)
   }
   acc = raft::logicalWarpReduce<Policy::LogicalWarpSize>(acc, reduce_op);
   acc = fin_op(acc);
-  if (acc <= eps) return;
   for (IdxType j = threadIdx.x; j < D; j += Policy::LogicalWarpSize) {
-    out[j + D * i] = in[j + D * i] / acc;
+    out[j + D * i] = acc <= eps ? in[j + D * i] : in[j + D * i] / acc;
   }
 }
 
@@ -117,10 +116,9 @@ RAFT_KERNEL __launch_bounds__(TPB) coalesced_normalize_medium_kernel(Type* out,
   Type acc = BlockReduce(temp_storage).Reduce(thread_data, reduce_op);
   if (threadIdx.x == 0) { bcast_acc = fin_op(acc); }
   __syncthreads();
-  if (bcast_acc <= eps) return;
   for (IdxType i = threadIdx.x; i < D; i += TPB) {
     IdxType idx = rowStart + i;
-    out[idx]    = in[idx] / bcast_acc;
+    out[idx]    = bcast_acc <= eps ? in[idx] : in[idx] / bcast_acc;
   }
 }
 
