@@ -41,65 +41,55 @@ template <int R,
           typename Func,
           typename... InTs,
           size_t... Is>
-__device__ __forceinline__ void map_kernel_mainloop(OutT* out_ptr,
-                                                    size_t offset,
-                                                    size_t len,
-                                                    Func f,
-                                                    const InTs*... in_ptrs,
-                                                    std::index_sequence<Is...>)
+__device__ __forceinline__ void map_kernel_mainloop(
+  OutT* out_ptr, IdxT offset, Func f, const InTs*... in_ptrs, std::index_sequence<Is...>)
 {
   TxN_t<OutT, R> wide;
   cuda::std::tuple<TxN_t<InTs, R>...> wide_args;
-  if (offset <= len && (len - offset) >= size_t(R)) {
-    (cuda::std::get<Is>(wide_args).load(in_ptrs, offset), ...);
+  (cuda::std::get<Is>(wide_args).load(in_ptrs, offset), ...);
 #pragma unroll
-    for (int j = 0; j < R; ++j) {
-      wide.val.data[j] = map_apply<PassOffset, OutT, IdxT, Func, InTs...>(
-        f, static_cast<IdxT>(offset + j), cuda::std::get<Is>(wide_args).val.data[j]...);
-    }
-    wide.store(out_ptr, offset);
+  for (int j = 0; j < R; ++j) {
+    wide.val.data[j] = map_apply<PassOffset, OutT, IdxT, Func, InTs...>(
+      f, offset + j, cuda::std::get<Is>(wide_args).val.data[j]...);
   }
+  wide.store(out_ptr, offset);
 }
 
 template <int R, bool PassOffset, typename OutT, typename IdxT, typename Func, typename... InTs>
 RAFT_KERNEL map_kernel(OutT* out_ptr, IdxT len, Func f, const InTs*... in_ptrs)
 {
-  const size_t tid   = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  const size_t len_u = static_cast<size_t>(len);
+  const IdxT tid = static_cast<IdxT>(blockIdx.x) * blockDim.x + threadIdx.x;
   if constexpr (R <= 1) {
-    if (tid < len_u) {
-      out_ptr[tid] = map_apply<PassOffset, OutT, IdxT, Func, InTs...>(
-        f, static_cast<IdxT>(tid), in_ptrs[tid]...);
+    if (tid < len) {
+      out_ptr[tid] = map_apply<PassOffset, OutT, IdxT, Func, InTs...>(f, tid, in_ptrs[tid]...);
     }
   } else {
     using align_bytes = Pow2<sizeof(OutT) * size_t(R)>;
     using align_elems = Pow2<R>;
 
     // how many elements to skip in order to do aligned vectorized store
-    const size_t skip_cnt_left =
-      std::min<size_t>(size_t(align_bytes::roundUp(out_ptr) - out_ptr), len_u);
+    const IdxT skip_cnt_left = std::min<IdxT>(IdxT(align_bytes::roundUp(out_ptr) - out_ptr), len);
+    const IdxT aligned_len   = len - skip_cnt_left;
 
-    // The main loop: process all aligned data
-    map_kernel_mainloop<R, PassOffset, OutT, IdxT, Func, InTs...>(
-      out_ptr,
-      tid * size_t(R) + skip_cnt_left,
-      len_u,
-      f,
-      in_ptrs...,
-      std::index_sequence_for<InTs...>());
+    // The main loop: process all aligned data.
+    // Guard on `tid` before multiplying by `R` so `tid * R` and `offset + R` cannot overflow
+    // `IdxT`.
+    if (tid < align_elems::div(aligned_len)) {
+      map_kernel_mainloop<R, PassOffset, OutT, IdxT, Func, InTs...>(
+        out_ptr, tid * R + skip_cnt_left, f, in_ptrs..., std::index_sequence_for<InTs...>());
+    }
 
     static_assert(WarpSize >= R);
     // Processes the skipped elements on the left
     if (tid < skip_cnt_left) {
-      out_ptr[tid] = map_apply<PassOffset, OutT, IdxT, Func, InTs...>(
-        f, static_cast<IdxT>(tid), in_ptrs[tid]...);
+      out_ptr[tid] = map_apply<PassOffset, OutT, IdxT, Func, InTs...>(f, tid, in_ptrs[tid]...);
     }
     // Processes the skipped elements on the right
-    const size_t skip_cnt_right = align_elems::mod(len_u - skip_cnt_left);
+    const IdxT skip_cnt_right = align_elems::mod(aligned_len);
     if (tid < skip_cnt_right) {
-      const size_t remain_i = len_u - skip_cnt_right + tid;
-      out_ptr[remain_i]     = map_apply<PassOffset, OutT, IdxT, Func, InTs...>(
-        f, static_cast<IdxT>(remain_i), in_ptrs[remain_i]...);
+      const IdxT remain_i = len - skip_cnt_right + tid;
+      out_ptr[remain_i] =
+        map_apply<PassOffset, OutT, IdxT, Func, InTs...>(f, remain_i, in_ptrs[remain_i]...);
     }
   }
 }
