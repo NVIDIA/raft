@@ -8,6 +8,8 @@
 #include <raft/core/detail/macros.hpp>
 #include <raft/util/cuda_utils.cuh>
 
+#include <type_traits>
+
 namespace raft {
 namespace util {
 
@@ -34,13 +36,21 @@ _RAFT_DEVICE _RAFT_FORCEINLINE P0 first_payload(P0 head, Rest...)
   return head;
 }
 
-/** Whether `a` must move after `b`, breaking an equal-key tie on the index. */
+/** Whether `a` must move after `b`, breaking an equal-key tie on the index (branchless). */
 template <typename KeyT, typename IdxT>
 _RAFT_DEVICE _RAFT_FORCEINLINE bool swap_needed(bool ascending, KeyT a, KeyT b, IdxT ia, IdxT ib)
 {
-  if (a != b) { return ascending ? (a > b) : (a < b); }
+  const KeyT lhs_k = ascending ? a : b;
+  const KeyT rhs_k = ascending ? b : a;
   // Must flip with `ascending`, or paired lanes disagree on a tie and duplicate an element.
-  return ascending ? (ia > ib) : (ia < ib);
+  if constexpr (std::is_integral_v<IdxT>) {
+    const bool id_swap = (ia != ib) & (ascending == (ia > ib));
+    return (lhs_k > rhs_k) | ((lhs_k == rhs_k) & id_swap);
+  } else {
+    const IdxT lhs_id = ascending ? ia : ib;
+    const IdxT rhs_id = ascending ? ib : ia;
+    return (lhs_k > rhs_k) | ((lhs_k == rhs_k) & (lhs_id > rhs_id));
+  }
 }
 
 }  // namespace
@@ -196,6 +206,52 @@ class bitonic {
   template <int AnotherSize, bool AnotherTieBreak>
   friend class bitonic;
 
+  template <typename KeyT>
+  static _RAFT_DEVICE _RAFT_FORCEINLINE bool key_swap_needed(bool asc, KeyT key, KeyT other)
+  {
+    const KeyT lhs = asc ? key : other;
+    const KeyT rhs = asc ? other : key;
+    return lhs > rhs;
+  }
+
+  template <typename KeyT, typename P0, typename... Rest>
+  static _RAFT_DEVICE _RAFT_FORCEINLINE void apply_tiebreak_xor(
+    bool asc, int lane_mask, int warp_width, KeyT& key, KeyT other, P0& p0, Rest&... rest)
+  {
+    // Shuffle the first payload once and reuse it for both tie-breaking and assignment.
+    // All shfl_xor calls execute unconditionally as warp-collective operations.
+    const P0 other_id    = shfl_xor(p0, lane_mask, warp_width);
+    const bool do_assign = swap_needed(asc, key, other, p0, other_id);
+    conditional_assign(do_assign, key, other);
+    conditional_assign(do_assign, p0, other_id);
+    (conditional_assign(do_assign, rest, shfl_xor(rest, lane_mask, warp_width)), ...);
+  }
+
+  template <typename KeyT, typename... PayloadTs>
+  static _RAFT_DEVICE _RAFT_FORCEINLINE void compare_exchange_xor(bool ascending,
+                                                                  bool is_second,
+                                                                  int lane_mask,
+                                                                  int warp_width,
+                                                                  KeyT& key,
+                                                                  PayloadTs&... payloads)
+  {
+    const KeyT other = shfl_xor(key, lane_mask, warp_width);
+    const bool asc   = (ascending != is_second);
+    if constexpr (TieBreak && sizeof...(PayloadTs) > 0) {
+      apply_tiebreak_xor(asc, lane_mask, warp_width, key, other, payloads...);
+    } else if constexpr (sizeof...(PayloadTs) == 0 && std::is_integral_v<KeyT> &&
+                         sizeof(KeyT) <= 4) {
+      const KeyT lo = (key < other) ? key : other;
+      const KeyT hi = (key > other) ? key : other;
+      key           = asc ? lo : hi;
+    } else {
+      const bool do_assign = key_swap_needed(asc, key, other);
+      conditional_assign(do_assign, key, other);
+      // NB: don't put shfl_xor in a conditional; it must be called by all threads in a warp.
+      (conditional_assign(do_assign, payloads, shfl_xor(payloads, lane_mask, warp_width)), ...);
+    }
+  }
+
   template <typename KeyT, typename... PayloadTs>
   static _RAFT_DEVICE _RAFT_FORCEINLINE void merge_impl(bool ascending,
                                                         int warp_width,
@@ -220,7 +276,7 @@ class bitonic {
                                   first_payload(payloads[i]...),
                                   first_payload(payloads[other_i]...));
           } else {
-            do_swap = ascending ? key > other : key < other;
+            do_swap = key_swap_needed(ascending, key, other);
           }
           if (do_swap) {
             swap(key, other);
@@ -232,25 +288,9 @@ class bitonic {
     const int lane = laneId();
 #pragma unroll
     for (int i = 0; i < Size; i++) {
-      KeyT& key = keys[i];
       for (int stride = (warp_width >> 1); stride > 0; stride >>= 1) {
-        const bool is_second = lane & stride;
-        const KeyT other     = shfl_xor(key, stride, warp_width);
-        const bool asc       = (ascending != is_second);
-        bool do_assign;
-        if constexpr (TieBreak && sizeof...(PayloadTs) > 0) {
-          // The shuffle is unconditional: it is a warp-collective operation.
-          const auto my_id    = first_payload(payloads[i]...);
-          const auto other_id = shfl_xor(my_id, stride, warp_width);
-          do_assign           = swap_needed(asc, key, other, my_id, other_id);
-        } else {
-          do_assign = asc ? key > other : key < other;
-        }
-
-        conditional_assign(do_assign, key, other);
-        // NB: don't put shfl_xor in a conditional; it must be called by all threads in a warp.
-        (conditional_assign(do_assign, payloads[i], shfl_xor(payloads[i], stride, warp_width)),
-         ...);
+        compare_exchange_xor(
+          ascending, static_cast<bool>(lane & stride), stride, warp_width, keys[i], payloads[i]...);
       }
     }
   }
@@ -262,10 +302,27 @@ class bitonic {
                                                        PayloadTs* __restrict__... payloads)
   {
     if constexpr (Size == 1) {
+      // Symmetric XOR bitonic network: each stage uses a reversed XOR butterfly (width - 1)
+      // followed by standard halving strides, avoiding alternating per-subwarp directions.
       const int lane = laneId();
-      for (int width = 2; width < warp_width; width <<= 1) {
-        bitonic<1, TieBreak>::merge_impl(lane & width, width, keys, payloads...);
+      for (int width = 2; width <= warp_width; width <<= 1) {
+        const int half = width >> 1;
+        compare_exchange_xor(ascending,
+                             static_cast<bool>(lane & half),
+                             width - 1,
+                             warp_width,
+                             keys[0],
+                             payloads[0]...);
+        for (int stride = half >> 1; stride > 0; stride >>= 1) {
+          compare_exchange_xor(ascending,
+                               static_cast<bool>(lane & stride),
+                               stride,
+                               warp_width,
+                               keys[0],
+                               payloads[0]...);
+        }
       }
+      return;
     } else {
       constexpr int kSize2 = Size / 2;
       bitonic<kSize2, TieBreak>::sort_impl(false, warp_width, keys, payloads...);
