@@ -42,25 +42,23 @@ template <int R,
           typename... InTs,
           size_t... Is>
 __device__ __forceinline__ void map_kernel_mainloop(
-  OutT* out_ptr, IdxT offset, IdxT len, Func f, const InTs*... in_ptrs, std::index_sequence<Is...>)
+  OutT* out_ptr, IdxT offset, Func f, const InTs*... in_ptrs, std::index_sequence<Is...>)
 {
   TxN_t<OutT, R> wide;
   cuda::std::tuple<TxN_t<InTs, R>...> wide_args;
-  if (offset + R <= len) {
-    (cuda::std::get<Is>(wide_args).load(in_ptrs, offset), ...);
+  (cuda::std::get<Is>(wide_args).load(in_ptrs, offset), ...);
 #pragma unroll
-    for (int j = 0; j < R; ++j) {
-      wide.val.data[j] = map_apply<PassOffset, OutT, IdxT, Func, InTs...>(
-        f, offset + j, cuda::std::get<Is>(wide_args).val.data[j]...);
-    }
-    wide.store(out_ptr, offset);
+  for (int j = 0; j < R; ++j) {
+    wide.val.data[j] = map_apply<PassOffset, OutT, IdxT, Func, InTs...>(
+      f, offset + j, cuda::std::get<Is>(wide_args).val.data[j]...);
   }
+  wide.store(out_ptr, offset);
 }
 
 template <int R, bool PassOffset, typename OutT, typename IdxT, typename Func, typename... InTs>
 RAFT_KERNEL map_kernel(OutT* out_ptr, IdxT len, Func f, const InTs*... in_ptrs)
 {
-  const IdxT tid = blockIdx.x * blockDim.x + threadIdx.x;
+  const IdxT tid = static_cast<IdxT>(blockIdx.x) * blockDim.x + threadIdx.x;
   if constexpr (R <= 1) {
     if (tid < len) {
       out_ptr[tid] = map_apply<PassOffset, OutT, IdxT, Func, InTs...>(f, tid, in_ptrs[tid]...);
@@ -71,10 +69,15 @@ RAFT_KERNEL map_kernel(OutT* out_ptr, IdxT len, Func f, const InTs*... in_ptrs)
 
     // how many elements to skip in order to do aligned vectorized store
     const IdxT skip_cnt_left = std::min<IdxT>(IdxT(align_bytes::roundUp(out_ptr) - out_ptr), len);
+    const IdxT aligned_len   = len - skip_cnt_left;
 
-    // The main loop: process all aligned data
-    map_kernel_mainloop<R, PassOffset, OutT, IdxT, Func, InTs...>(
-      out_ptr, tid * R + skip_cnt_left, len, f, in_ptrs..., std::index_sequence_for<InTs...>());
+    // The main loop: process all aligned data.
+    // Guard on `tid` before multiplying by `R` so `tid * R` and `offset + R` cannot overflow
+    // `IdxT`.
+    if (tid < align_elems::div(aligned_len)) {
+      map_kernel_mainloop<R, PassOffset, OutT, IdxT, Func, InTs...>(
+        out_ptr, tid * R + skip_cnt_left, f, in_ptrs..., std::index_sequence_for<InTs...>());
+    }
 
     static_assert(WarpSize >= R);
     // Processes the skipped elements on the left
@@ -82,9 +85,9 @@ RAFT_KERNEL map_kernel(OutT* out_ptr, IdxT len, Func f, const InTs*... in_ptrs)
       out_ptr[tid] = map_apply<PassOffset, OutT, IdxT, Func, InTs...>(f, tid, in_ptrs[tid]...);
     }
     // Processes the skipped elements on the right
-    const IdxT skip_cnt_right = align_elems::mod(len - skip_cnt_left);
-    const IdxT remain_i       = len - skip_cnt_right + tid;
-    if (remain_i < len) {
+    const IdxT skip_cnt_right = align_elems::mod(aligned_len);
+    if (tid < skip_cnt_right) {
+      const IdxT remain_i = len - skip_cnt_right + tid;
       out_ptr[remain_i] =
         map_apply<PassOffset, OutT, IdxT, Func, InTs...>(f, remain_i, in_ptrs[remain_i]...);
     }
@@ -94,12 +97,22 @@ RAFT_KERNEL map_kernel(OutT* out_ptr, IdxT len, Func f, const InTs*... in_ptrs)
 template <int R, bool PassOffset, typename OutT, typename IdxT, typename Func, typename... InTs>
 void map_call(cuda::stream_ref stream, OutT* out_ptr, IdxT len, Func f, const InTs*... in_ptrs)
 {
-  const IdxT len_vectorized = raft::div_rounding_up_safe<IdxT>(len, R);
-  const int threads =
-    std::max<int>(WarpSize, std::min<IdxT>(raft::bound_by_power_of_two<IdxT>(len_vectorized), 256));
-  const IdxT blocks = raft::div_rounding_up_unsafe<IdxT>(len_vectorized, threads);
-  raft::launch_kernel(
-    stream, blocks, threads, map_kernel<R, PassOffset>, out_ptr, len, f, in_ptrs...);
+  if (len == 0) { return; }
+  if constexpr (std::is_signed_v<IdxT>) { RAFT_EXPECTS(len > 0, "Length must be non-negative"); }
+  const size_t len_vectorized = raft::div_rounding_up_safe<size_t>(static_cast<size_t>(len), R);
+  const int threads           = std::max<int>(
+    WarpSize,
+    raft::bound_by_power_of_two<int>(static_cast<int>(std::min<size_t>(len_vectorized, 256))));
+  const size_t blocks =
+    raft::div_rounding_up_safe<size_t>(len_vectorized, static_cast<size_t>(threads));
+  raft::launch_kernel(stream,
+                      static_cast<unsigned int>(blocks),
+                      threads,
+                      map_kernel<R, PassOffset>,
+                      out_ptr,
+                      len,
+                      f,
+                      in_ptrs...);
 }
 
 constexpr int kCoalescedVectorSize = 16;
