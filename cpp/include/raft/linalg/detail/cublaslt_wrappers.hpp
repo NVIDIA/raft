@@ -81,6 +81,20 @@ inline auto get_matmul_type<double, double, double, double>() -> cublasComputeTy
   return CUBLAS_COMPUTE_64F;
 }
 
+/**
+ * Smallest alignment of the A, B and C pointers, rounded down to the few cases that select
+ * different cuBLASLt algorithms. Keeping it coarse keeps the number of cached descriptors per shape
+ * small.
+ */
+enum class operand_alignment : uint8_t {
+  /** All operands are 256-byte aligned, cuBLASLt's default assumption. */
+  full,
+  /** All operands are at least 16-byte aligned, enough for vectorized loads. */
+  vector,
+  /** At least one operand is less than 16-byte aligned; only element alignment is assumed. */
+  element
+};
+
 /** Unique representation of a matrix multiplication (assuming fixed types). */
 struct matmul_key_t {
   uint64_t m;
@@ -97,22 +111,46 @@ struct matmul_key_t {
    * (CUBLASLT_EPILOGUE_BIAS), or 0 without a bias. The heuristic picks the algorithm for it.
    */
   uint32_t bias_alignment{0};
+  /**
+   * Alignment of the A, B and C pointers. The heuristic only returns algorithms that work for it
+   * (CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_*_BYTES).
+   */
+  operand_alignment alignment{operand_alignment::full};
 };
 
 inline auto operator==(const matmul_key_t& a, const matmul_key_t& b) -> bool
 {
   return a.m == b.m && a.n == b.n && a.k == b.k && a.lda == b.lda && a.ldb == b.ldb &&
          a.ldc == b.ldc && a.trans_a == b.trans_a && a.trans_b == b.trans_b &&
-         a.workspace_budget == b.workspace_budget && a.bias_alignment == b.bias_alignment;
+         a.workspace_budget == b.workspace_budget && a.bias_alignment == b.bias_alignment &&
+         a.alignment == b.alignment;
 }
 
 struct matmul_key_hash {
   inline auto operator()(const matmul_key_t& x) const noexcept -> std::size_t
   {
     return x.m * x.n * x.k + x.lda * x.ldb * x.ldc + size_t{x.trans_a} + size_t{x.trans_b} * 2 +
-           x.workspace_budget + size_t{x.bias_alignment};
+           x.workspace_budget + size_t{x.bias_alignment} + static_cast<size_t>(x.alignment);
   }
 };
+
+/** Alignment in bytes of @p ptr: lowest set bit of its address, capped at 256 (0 for nullptr). */
+inline auto get_pointer_alignment(const void* ptr) noexcept -> uint32_t
+{
+  const auto address = reinterpret_cast<uintptr_t>(ptr);
+  return static_cast<uint32_t>(std::min<uintptr_t>(address & (~address + 1), 256));
+}
+
+/** Alignment of the A, B and C operands of a matmul. */
+inline auto get_operand_alignment(const void* a, const void* b, const void* c) noexcept
+  -> operand_alignment
+{
+  const auto alignment =
+    std::min({get_pointer_alignment(a), get_pointer_alignment(b), get_pointer_alignment(c)});
+  if (alignment == 256) { return operand_alignment::full; }
+  if (alignment >= 16) { return operand_alignment::vector; }
+  return operand_alignment::element;
+}
 
 /**
  * cuBLASLt 13.6.0, shipped with CUDA 13.3, may select algorithm 68 once A's physical span reaches
@@ -321,6 +359,20 @@ struct matmul_desc {
                                                          CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
                                                          &args.workspace_budget,
                                                          sizeof(args.workspace_budget)));
+    // Fully aligned operands keep cuBLASLt's default of 256 bytes.
+    if (args.alignment != operand_alignment::full) {
+      const bool vector            = args.alignment == operand_alignment::vector;
+      const auto set_min_alignment = [&](cublasLtMatmulPreferenceAttributes_t attribute,
+                                         std::size_t bytes) {
+        const auto alignment = static_cast<uint32_t>(bytes);
+        RAFT_CUBLAS_TRY(cublasLtMatmulPreferenceSetAttribute(
+          preference, attribute, &alignment, sizeof(alignment)));
+      };
+      set_min_alignment(CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_A_BYTES, vector ? 16 : sizeof(A));
+      set_min_alignment(CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_B_BYTES, vector ? 16 : sizeof(B));
+      set_min_alignment(CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_C_BYTES, vector ? 16 : sizeof(C));
+      set_min_alignment(CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_D_BYTES, vector ? 16 : sizeof(C));
+    }
     const auto query_heuristic = [&](cublasLtMatrixLayout_t a_layout,
                                      cublasLtMatrixLayout_t c_layout) {
       RAFT_CUBLAS_TRY(cublasLtMatmulAlgoGetHeuristic(resource::get_cublaslt_handle(res),
@@ -559,11 +611,17 @@ void matmul(raft::resources const& res,
   std::shared_ptr<matmul_desc> mm_desc{nullptr};
   const uint64_t workspace_budget = std::min<std::uint64_t>(
     resource::get_cublaslt_workspace_size(res), resource::get_workspace_free_bytes(res));
-  // The bias pointer's alignment is the lowest set bit of its address (0 for nullptr).
-  const auto bias_address = reinterpret_cast<uintptr_t>(bias);
-  const auto bias_alignment =
-    static_cast<uint32_t>(std::min<uintptr_t>(bias_address & (~bias_address + 1), 256));
-  matmul_key_t mm_key{m, n, k, lda, ldb, ldc, trans_a, trans_b, workspace_budget, bias_alignment};
+  matmul_key_t mm_key{m,
+                      n,
+                      k,
+                      lda,
+                      ldb,
+                      ldc,
+                      trans_a,
+                      trans_b,
+                      workspace_budget,
+                      get_pointer_alignment(bias),
+                      get_operand_alignment(a_ptr, b_ptr, c_ptr)};
   auto& cache =
     resource::get_custom_resource<matmul_cache<S, A, B, C, DevicePointerMode>>(res)->value;
   if (!cache.get(mm_key, &mm_desc)) {

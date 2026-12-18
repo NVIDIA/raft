@@ -310,6 +310,76 @@ TEST(GemmBias, Half)
   gemm_bias_test<half>(1);
 }
 
+// C = A * B for half A and B with float output, where A, B and C start a_offset, b_offset and
+// c_offset elements into their buffers. An offset of 1, 2 or 4 half elements leaves the operand
+// less than 16-byte aligned. The values are small integers, so the product is exact.
+void gemm_half_offset_test(raft::resources const& handle, int a_offset, int b_offset, int c_offset)
+{
+  auto stream     = resource::get_cuda_stream(handle);
+  constexpr int m = 1000;
+  constexpr int n = 100;
+  constexpr int k = 128;
+  float alpha     = 1.0f;
+  float beta      = 0.0f;
+
+  std::vector<half> a_host(m * k);
+  std::vector<half> b_host(k * n);
+  for (int i = 0; i < m * k; ++i) {
+    a_host[i] = half(float(i % 7 - 3));
+  }
+  for (int i = 0; i < k * n; ++i) {
+    b_host[i] = half(float(i % 5 - 2));
+  }
+  std::vector<float> expected(m * n, 0.0f);
+  for (int j = 0; j < n; ++j) {
+    for (int p = 0; p < k; ++p) {
+      for (int i = 0; i < m; ++i) {
+        expected[i + j * m] += float(a_host[i + p * m]) * float(b_host[p + j * k]);
+      }
+    }
+  }
+
+  auto a = raft::make_device_vector<half, int>(handle, a_offset + m * k);
+  auto b = raft::make_device_vector<half, int>(handle, b_offset + k * n);
+  auto c = raft::make_device_vector<float, int>(handle, c_offset + m * n);
+  raft::update_device(a.data_handle() + a_offset, a_host.data(), a_host.size(), stream);
+  raft::update_device(b.data_handle() + b_offset, b_host.data(), b_host.size(), stream);
+
+  gemm(handle,
+       false,
+       false,
+       m,
+       n,
+       k,
+       &alpha,
+       a.data_handle() + a_offset,
+       m,
+       b.data_handle() + b_offset,
+       k,
+       &beta,
+       c.data_handle() + c_offset,
+       m,
+       stream.get());
+
+  ASSERT_TRUE(raft::devArrMatchHost(expected.data(),
+                                    c.data_handle() + c_offset,
+                                    expected.size(),
+                                    raft::Compare<float>(),
+                                    stream.get()))
+    << "a_offset = " << a_offset << ", b_offset = " << b_offset << ", c_offset = " << c_offset;
+}
+
+// The handle is shared, so a misaligned call also follows aligned calls of the same shape.
+TEST(GemmHalf, MisalignedOperands)
+{
+  raft::resources handle;
+  for (int offset : {0, 1, 2, 4, 8}) {
+    gemm_half_offset_test(handle, offset, 0, 0);
+    gemm_half_offset_test(handle, 0, offset, 0);
+    gemm_half_offset_test(handle, 0, 0, offset);
+  }
+}
+
 // cuBLASLt has no bias epilogue for the integer GEMMs, so a bias with an integer C is rejected.
 template <typename S, typename C>
 void gemm_bias_integer_test()
