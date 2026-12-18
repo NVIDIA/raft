@@ -17,6 +17,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
 namespace raft {
 namespace linalg {
 
@@ -150,6 +154,79 @@ ROWNORMALIZE_TEST((RowNormalizeTest<float, int>), RowNormalizeTestFI32, inputsf_
 ROWNORMALIZE_TEST((RowNormalizeTest<double, int>), RowNormalizeTestDI32, inputsd_i32);
 ROWNORMALIZE_TEST((RowNormalizeTest<float, uint32_t>), RowNormalizeTestFU32, inputsf_u32);
 ROWNORMALIZE_TEST((RowNormalizeTest<double, uint32_t>), RowNormalizeTestDU32, inputsd_u32);
+
+// Rows with norm <= eps must be copied to the output unchanged (no division applied),
+// even when the output is a separate buffer.
+template <raft::linalg::NormType norm_type>
+void rowNormalizeSmallNormRows(int cols)
+{
+  raft::resources handle;
+  cudaStream_t stream = resource::get_cuda_stream(handle).get();
+  const int rows      = 3;
+  const float eps     = 1.0f;
+
+  std::vector<float> h_in(rows * cols);
+  for (int j = 0; j < cols; j++) {
+    h_in[j]            = float(j % 7) - 3.0f;
+    h_in[cols + j]     = 0.0f;
+    h_in[2 * cols + j] = 1e-4f;
+  }
+  h_in[0] = 5.0f;
+
+  float norm = 0.0f;
+  for (int j = 0; j < cols; j++) {
+    float v = h_in[j];
+    if (norm_type == raft::linalg::L1Norm) {
+      norm += std::abs(v);
+    } else if (norm_type == raft::linalg::L2Norm) {
+      norm += v * v;
+    } else {
+      norm = std::max(norm, std::abs(v));
+    }
+  }
+  if (norm_type == raft::linalg::L2Norm) { norm = std::sqrt(norm); }
+
+  std::vector<float> h_exp(h_in);
+  for (int j = 0; j < cols; j++) {
+    h_exp[j] = h_in[j] / norm;
+  }
+
+  rmm::device_uvector<float> in(rows * cols, stream);
+  rmm::device_uvector<float> out(rows * cols, stream);
+  rmm::device_uvector<float> exp(rows * cols, stream);
+  std::vector<float> h_sentinel(rows * cols, 999.0f);
+  raft::update_device(in.data(), h_in.data(), rows * cols, stream);
+  raft::update_device(out.data(), h_sentinel.data(), rows * cols, stream);
+  raft::update_device(exp.data(), h_exp.data(), rows * cols, stream);
+
+  raft::linalg::row_normalize<norm_type>(
+    handle,
+    raft::make_device_matrix_view<const float, int, raft::row_major>(in.data(), rows, cols),
+    raft::make_device_matrix_view<float, int, raft::row_major>(out.data(), rows, cols),
+    eps);
+  resource::sync_stream(handle, stream);
+
+  ASSERT_TRUE(raft::devArrMatch(
+    exp.data(), out.data(), rows, cols, raft::CompareApprox<float>(1e-5f), stream));
+}
+
+TEST(RowNormalizeSmallNorm, Thin)
+{
+  for (int cols : {2, 4, 33, 254}) {
+    rowNormalizeSmallNormRows<raft::linalg::L1Norm>(cols);
+    rowNormalizeSmallNormRows<raft::linalg::L2Norm>(cols);
+    rowNormalizeSmallNormRows<raft::linalg::LinfNorm>(cols);
+  }
+}
+
+TEST(RowNormalizeSmallNorm, Medium)
+{
+  for (int cols : {1024, 4099}) {
+    rowNormalizeSmallNormRows<raft::linalg::L1Norm>(cols);
+    rowNormalizeSmallNormRows<raft::linalg::L2Norm>(cols);
+    rowNormalizeSmallNormRows<raft::linalg::LinfNorm>(cols);
+  }
+}
 
 }  // end namespace linalg
 }  // end namespace raft
