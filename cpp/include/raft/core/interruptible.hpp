@@ -79,7 +79,10 @@ class interruptible {
   static inline void synchronize(cuda::stream_ref stream,
                                  std::source_location location = std::source_location::current())
   {
-    get_token()->synchronize_impl(cudaStreamQuery, stream.get(), "cudaStreamQuery", location);
+    // Wrap cudaStreamQuery in a lambda so it is invoked directly rather than via a function
+    // pointer (indirect calls into prebuilt libcudart fail under CFI/kCFI).
+    get_token()->synchronize_impl(
+      [](cudaStream_t s) { return cudaStreamQuery(s); }, stream.get(), "cudaStreamQuery", location);
   }
 
   /**
@@ -97,7 +100,10 @@ class interruptible {
   static inline void synchronize(cudaEvent_t event,
                                  std::source_location location = std::source_location::current())
   {
-    get_token()->synchronize_impl(cudaEventQuery, event, "cudaEventQuery", location);
+    // Wrap cudaEventQuery in a lambda so it is invoked directly rather than via a function
+    // pointer (indirect calls into prebuilt libcudart fail under CFI/kCFI).
+    get_token()->synchronize_impl(
+      [](cudaEvent_t e) { return cudaEventQuery(e); }, event, "cudaEventQuery", location);
   }
 
   /**
