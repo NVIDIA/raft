@@ -12,7 +12,9 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <iostream>
+#include <numeric>
 #include <random>
 
 namespace raft {
@@ -185,6 +187,31 @@ TEST(mutualInfoNearlyIndependent, NonNegative)
     ASSERT_GE(computedmutualInfo, 0.0);
     ASSERT_NEAR(computedmutualInfo, 0.0, 0.000001);
   }
+}
+
+// The contingency matrix of this many labels has more elements than the int range
+TEST(mutualInfoManyLabels, MatchesEntropy)
+{
+  std::size_t free_bytes, total_bytes;
+  RAFT_CUDA_TRY(cudaMemGetInfo(&free_bytes, &total_bytes));
+  if (free_bytes < std::size_t(9) << 30) GTEST_SKIP() << "needs ~9 GB of free device memory";
+
+  raft::resources handle;
+  cudaStream_t stream = resource::get_cuda_stream(handle).get();
+
+  constexpr int nLabels = 46500;
+  std::vector<int> labels(nLabels);
+  std::iota(labels.begin(), labels.end(), 0);
+
+  rmm::device_uvector<int> clusterArray(nLabels, stream);
+  raft::update_device(clusterArray.data(), labels.data(), nLabels, stream);
+  auto clusterView = raft::make_device_vector_view<const int>(clusterArray.data(), nLabels);
+
+  double computedmutualInfo =
+    raft::stats::mutual_info_score(handle, clusterView, clusterView, 0, nLabels - 1);
+
+  // the mutual information of a labeling with itself is its entropy
+  ASSERT_NEAR(computedmutualInfo, std::log(double(nLabels)), 0.000001);
 }
 
 }  // end namespace stats
