@@ -109,12 +109,17 @@ class mutualInfoTest : public ::testing::TestWithParam<mutualInfoParam> {
     raft::update_device(secondClusterArray.data(), &arr2[0], (int)nElements, stream);
 
     // calling the mutualInfo CUDA implementation
-    computedmutualInfo = raft::stats::mutual_info_score(
+    raft::execute_with_dry_run_check(
       handle,
-      raft::make_device_vector_view<const T>(firstClusterArray.data(), nElements),
-      raft::make_device_vector_view<const T>(secondClusterArray.data(), nElements),
-      lowerLabelRange,
-      upperLabelRange);
+      [&](raft::resources const& h) {
+        computedmutualInfo = raft::stats::mutual_info_score(
+          h,
+          raft::make_device_vector_view<const T>(firstClusterArray.data(), nElements),
+          raft::make_device_vector_view<const T>(secondClusterArray.data(), nElements),
+          lowerLabelRange,
+          upperLabelRange);
+      },
+      raft::alloc_behavior::DATA_DRIVEN);
   }
 
   // declaring the data values
