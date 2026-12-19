@@ -61,12 +61,15 @@ RAFT_KERNEL mutual_info_kernel(const int* dContingencyMatrix,
   // thread-local variable to count the mutual info
   double localMI = 0.0;
 
+  // the matrix index can exceed the int range
+  const size_t idx = static_cast<size_t>(i) * numUniqueClasses + j;
+
   // the product of the marginals is evaluated as double, as it can exceed the int range
   if (i < numUniqueClasses && j < numUniqueClasses && a[i] != 0 && b[j] != 0 &&
-      dContingencyMatrix[i * numUniqueClasses + j] != 0) {
-    localMI += (double(dContingencyMatrix[i * numUniqueClasses + j])) *
-               (log(double(size) * double(dContingencyMatrix[i * numUniqueClasses + j])) -
-                log(double(a[i]) * double(b[j])));
+      dContingencyMatrix[idx] != 0) {
+    localMI +=
+      (double(dContingencyMatrix[idx])) *
+      (log(double(size) * double(dContingencyMatrix[idx])) - log(double(a[i]) * double(b[j])));
   }
 
   // specialize blockReduce for a 2D block of 1024 threads of type uint64_t
@@ -106,11 +109,14 @@ double mutual_info_score(bool dry_run,
 {
   int numUniqueClasses = upperLabelRange - lowerLabelRange + 1;
 
+  // the number of elements of the contingency matrix can exceed the int range
+  const size_t contingencyMatrixSize = static_cast<size_t>(numUniqueClasses) * numUniqueClasses;
+
   // declaring, allocating and initializing memory for the contingency matrix
-  rmm::device_uvector<int> dContingencyMatrix(numUniqueClasses * numUniqueClasses, stream);
+  rmm::device_uvector<int> dContingencyMatrix(contingencyMatrixSize, stream);
   if (!dry_run) {
-    RAFT_CUDA_TRY(cudaMemsetAsync(
-      dContingencyMatrix.data(), 0, numUniqueClasses * numUniqueClasses * sizeof(int), stream));
+    RAFT_CUDA_TRY(
+      cudaMemsetAsync(dContingencyMatrix.data(), 0, contingencyMatrixSize * sizeof(int), stream));
   }
 
   // workspace allocation
@@ -148,11 +154,11 @@ double mutual_info_score(bool dry_run,
   }
 
   // calculating the row-wise sums
-  raft::linalg::detail::reduce<true, true, int, int, int>(
+  raft::linalg::detail::reduce<true, true, int, int, size_t>(
     dry_run, a.data(), dContingencyMatrix.data(), numUniqueClasses, numUniqueClasses, 0, stream);
 
   // calculating the column-wise sums
-  raft::linalg::detail::reduce<true, false, int, int, int>(
+  raft::linalg::detail::reduce<true, false, int, int, size_t>(
     dry_run, b.data(), dContingencyMatrix.data(), numUniqueClasses, numUniqueClasses, 0, stream);
 
   if (dry_run) { return 0.0; }

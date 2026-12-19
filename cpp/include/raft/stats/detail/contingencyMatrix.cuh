@@ -39,9 +39,10 @@ RAFT_KERNEL devConstructContingencyMatrix(const T* groundTruth,
 {
   int elementId = threadIdx.x + blockDim.x * blockIdx.x;
   if (elementId < nSamples) {
-    T gt           = groundTruth[elementId];
-    T pd           = predicted[elementId];
-    auto outputIdx = (gt - outIdxOffset) * outMatWidth + pd - outIdxOffset;
+    T gt = groundTruth[elementId];
+    T pd = predicted[elementId];
+    // the matrix index can exceed the range of the label type
+    auto outputIdx = static_cast<size_t>(gt - outIdxOffset) * outMatWidth + (pd - outIdxOffset);
     raft::myAtomicAdd(outMat + outputIdx, OutT(1));
   }
 }
