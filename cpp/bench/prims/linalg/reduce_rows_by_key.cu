@@ -6,6 +6,7 @@
 #include <common/benchmark.hpp>
 
 #include <raft/core/device_mdarray.hpp>
+#include <raft/core/device_mdspan.hpp>
 #include <raft/core/operators.hpp>
 #include <raft/linalg/map.cuh>
 #include <raft/linalg/matrix_vector_op.cuh>
@@ -16,6 +17,9 @@
 #include <rmm/device_uvector.hpp>
 
 #include <cuda_fp16.h>
+
+#include <cstdint>
+#include <vector>
 
 namespace raft::bench::linalg {
 
@@ -95,7 +99,8 @@ enum class half_route { mean, fp32_div_cast };
 template <half_route Route>
 struct reduce_means_by_key_half : public fixture {
   reduce_means_by_key_half(const rrbk_params& p)
-    : params(p),
+    : fixture(true),
+      params(p),
       in(p.rows * p.cols, stream),
       out(p.keys * p.cols, stream),
       keys(p.rows, stream),
