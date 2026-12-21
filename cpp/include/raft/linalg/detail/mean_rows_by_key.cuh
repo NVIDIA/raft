@@ -5,6 +5,7 @@
 #pragma once
 
 #include <raft/core/detail/macros.hpp>
+#include <raft/core/device_mdarray.hpp>
 #include <raft/core/operators.hpp>
 #include <raft/core/resource/cuda_stream.hpp>
 #include <raft/core/resource/dry_run_flag.hpp>
@@ -12,8 +13,6 @@
 #include <raft/linalg/detail/reduce_rows_by_key.cuh>
 #include <raft/util/cuda_rt_essentials.hpp>
 #include <raft/util/kernel_launch.hpp>
-
-#include <rmm/device_uvector.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -46,8 +45,8 @@ RAFT_KERNEL finish_mean_kernel(const float* sums,
  * output. Empty groups give 0.
  *
  * For a `__half` output the sums are built one column tile at a time in an FP32 buffer of at most
- * 64 MiB. The tile is never narrower than 32 columns, so with more than 524,288 groups the buffer
- * is larger. The sum kernels may allocate more scratch of their own, for either output type.
+ * 64 MiB or 32 columns, whichever is larger. The sum kernels may allocate more scratch of their
+ * own, for either output type.
  *
  * @param[in]  d_A      Input data (nrows x ncols, row-major)
  * @param[in]  d_keys   Group of each row, in [0, nkeys)
@@ -79,8 +78,8 @@ void mean_rows_by_key(raft::resources const& handle,
     std::is_same_v<MeanType, float>
       ? ncols
       : std::min(ncols, std::max<int64_t>(32, kMaxScratchBytes / (4 * nkeys) / 32 * 32));
-  rmm::device_uvector<float> tile_sums(std::is_same_v<MeanType, float> ? 0 : tile_cols * nkeys,
-                                       stream);
+  auto tile_sums = raft::make_device_vector<float, int64_t>(
+    handle, std::is_same_v<MeanType, float> ? 0 : tile_cols * nkeys);
 
   for (int64_t col0 = 0; col0 < ncols; col0 += tile_cols) {
     const int64_t width = std::min(tile_cols, ncols - col0);
@@ -88,9 +87,10 @@ void mean_rows_by_key(raft::resources const& handle,
     if constexpr (std::is_same_v<MeanType, float>) {
       sums = d_means;
     } else {
-      sums = tile_sums.data();
+      sums = tile_sums.data_handle();
     }
-    reduce_rows_by_key(d_A + col0,
+    // In a dry run d_A may be null or a small probe, so it must not be offset.
+    reduce_rows_by_key(dry_run ? d_A : d_A + col0,
                        ncols,
                        d_keys,
                        static_cast<char*>(nullptr),
