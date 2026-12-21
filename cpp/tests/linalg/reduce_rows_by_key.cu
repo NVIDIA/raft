@@ -11,11 +11,18 @@
 #include <raft/util/cudart_utils.hpp>
 #include <raft/util/kernel_launch.hpp>
 
+#include <cuda_fp16.h>
+
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <limits>
+#include <random>
+#include <string>
 #include <vector>
 
 namespace raft {
@@ -391,6 +398,185 @@ TEST(ReduceRowsByKeyFewKeys, SumDeterminism)
       }
     }
   }
+}
+
+template <typename MeanType>
+std::vector<MeanType> run_mean_rows_by_key(raft::resources const& handle,
+                                           const std::vector<__half>& h_in,
+                                           const std::vector<int64_t>& h_keys,
+                                           const std::vector<int32_t>& h_counts,
+                                           int64_t ncols,
+                                           MeanType fill)
+{
+  auto stream      = resource::get_cuda_stream(handle).get();
+  const int64_t nr = h_keys.size();
+  const int64_t nk = h_counts.size();
+  rmm::device_uvector<__half> in(h_in.size(), stream);
+  rmm::device_uvector<int64_t> keys(nr, stream);
+  rmm::device_uvector<int32_t> counts(nk, stream);
+  rmm::device_uvector<MeanType> out(nk * ncols, stream);
+  std::vector<MeanType> h_out(nk * ncols, fill);
+  raft::update_device(in.data(), h_in.data(), h_in.size(), stream);
+  raft::update_device(keys.data(), h_keys.data(), nr, stream);
+  raft::update_device(counts.data(), h_counts.data(), nk, stream);
+  raft::update_device(out.data(), h_out.data(), h_out.size(), stream);
+
+  reduce_rows_by_key<rows_by_key_op::mean>(
+    handle,
+    raft::make_device_matrix_view<const __half, int64_t>(in.data(), ncols, nr),
+    raft::make_device_vector_view<const int64_t, int64_t>(keys.data(), nr),
+    raft::make_device_vector_view<const int32_t, int64_t>(counts.data(), nk),
+    raft::make_device_matrix_view<MeanType, int64_t>(out.data(), ncols, nk));
+  raft::update_host(h_out.data(), out.data(), h_out.size(), stream);
+  resource::sync_stream(handle, stream);
+  return h_out;
+}
+
+// Whole-number inputs in [-16, 16] make the FP32 sums exact in any order, so the comparison is
+// bitwise. Only even keys occur, so every odd group is empty.
+template <typename MeanType>
+void check_mean_matches_reference(int64_t nrows, int64_t ncols, int64_t nkeys)
+{
+  raft::resources handle;
+  std::mt19937 gen(1234);
+  std::uniform_int_distribution<int> value(-16, 16);
+  std::uniform_int_distribution<int64_t> half_key(0, nkeys / 2 - 1);
+
+  std::vector<__half> h_in(nrows * ncols);
+  std::vector<int64_t> h_keys(nrows);
+  std::vector<int32_t> h_counts(nkeys, 0);
+  std::vector<float> sums(nkeys * ncols, 0.f);
+  for (auto& x : h_in) {
+    x = static_cast<__half>(static_cast<float>(value(gen)));
+  }
+  for (int64_t r = 0; r < nrows; ++r) {
+    h_keys[r] = 2 * half_key(gen);
+    h_counts[h_keys[r]]++;
+    for (int64_t c = 0; c < ncols; ++c) {
+      sums[h_keys[r] * ncols + c] += static_cast<float>(h_in[r * ncols + c]);
+    }
+  }
+
+  const auto out = run_mean_rows_by_key<MeanType>(
+    handle, h_in, h_keys, h_counts, ncols, static_cast<MeanType>(7.f));
+  for (int64_t i = 0; i < nkeys * ncols; ++i) {
+    const int32_t count = h_counts[i / ncols];
+    const auto expected = count == 0 ? static_cast<MeanType>(0.f)
+                                     : static_cast<MeanType>(sums[i] / static_cast<float>(count));
+    ASSERT_EQ(0, std::memcmp(&out[i], &expected, sizeof(MeanType)))
+      << "key " << i / ncols << ", column " << i % ncols << ": got " << static_cast<float>(out[i])
+      << ", expected " << static_cast<float>(expected);
+  }
+}
+
+TEST(ReduceRowsByKeyMean, MatchesReference)
+{
+  for (auto [nrows, ncols, nkeys] : {std::array<int64_t, 3>{10000, 32, 6},
+                                     std::array<int64_t, 3>{10000, 300, 2048},
+                                     std::array<int64_t, 3>{100000, 512, 16},
+                                     std::array<int64_t, 3>{140000, 300, 65536}}) {
+    SCOPED_TRACE("{nrows=" + std::to_string(nrows) + ", ncols=" + std::to_string(ncols) +
+                 ", nkeys=" + std::to_string(nkeys) + "}");
+    check_mean_matches_reference<__half>(nrows, ncols, nkeys);
+    check_mean_matches_reference<float>(nrows, ncols, nkeys);
+  }
+}
+
+TEST(ReduceRowsByKeyMean, SumAboveHalfMax)
+{
+  raft::resources handle;
+  constexpr int64_t nrows = 1000, ncols = 40;
+  const auto out =
+    run_mean_rows_by_key<__half>(handle,
+                                 std::vector<__half>(nrows * ncols, static_cast<__half>(60000.f)),
+                                 std::vector<int64_t>(nrows, 0),
+                                 std::vector<int32_t>{nrows},
+                                 ncols,
+                                 __half{});
+  for (auto x : out) {
+    EXPECT_EQ(static_cast<float>(x), 60000.f);
+  }
+}
+
+TEST(ReduceRowsByKeyMean, ZeroRows)
+{
+  raft::resources handle;
+  constexpr int64_t ncols = 8, nkeys = 5;
+  const std::vector<int32_t> counts(nkeys, 0);
+  for (auto x : run_mean_rows_by_key<__half>(handle, {}, {}, counts, ncols, __half(7.f))) {
+    EXPECT_EQ(static_cast<float>(x), 0.f);
+  }
+  for (auto x : run_mean_rows_by_key<float>(handle, {}, {}, counts, ncols, 7.f)) {
+    EXPECT_EQ(x, 0.f);
+  }
+}
+
+TEST(ReduceRowsByKeyMean, NanStaysInItsGroup)
+{
+  raft::resources handle;
+  constexpr int64_t nrows = 1000, ncols = 40, nkeys = 4;
+  std::vector<__half> h_in(nrows * ncols, static_cast<__half>(1.f));
+  std::vector<int64_t> h_keys(nrows);
+  std::vector<int32_t> h_counts(nkeys, 0);
+  for (int64_t r = 0; r < nrows; ++r) {
+    h_keys[r] = r % nkeys;
+    h_counts[h_keys[r]]++;
+  }
+  constexpr int64_t nan_row = 123, nan_col = 5;
+  h_in[nan_row * ncols + nan_col] = static_cast<__half>(std::numeric_limits<float>::quiet_NaN());
+
+  const auto out = run_mean_rows_by_key<__half>(handle, h_in, h_keys, h_counts, ncols, __half{});
+  for (int64_t i = 0; i < nkeys * ncols; ++i) {
+    const bool is_nan = std::isnan(static_cast<float>(out[i]));
+    EXPECT_EQ(is_nan, i == h_keys[nan_row] * ncols + nan_col) << "index " << i;
+  }
+}
+
+TEST(ReduceRowsByKeyMean, ScratchIsBounded)
+{
+  raft::resources handle;
+  constexpr int64_t nrows = 1000, ncols = 4096, nkeys = 65536;
+  // Nothing is read or written in a dry run, so null buffers are enough for the sizes in question.
+  auto estimate = [&](auto tag) {
+    using MeanType = decltype(tag);
+    return raft::util::dry_run_execute(handle, [&](raft::resources const& res) {
+      reduce_rows_by_key<rows_by_key_op::mean>(
+        res,
+        raft::make_device_matrix_view<const __half, int64_t>(nullptr, ncols, nrows),
+        raft::make_device_vector_view<const int64_t, int64_t>(nullptr, nrows),
+        raft::make_device_vector_view<const int32_t, int64_t>(nullptr, nkeys),
+        raft::make_device_matrix_view<MeanType, int64_t>(nullptr, ncols, nkeys));
+    });
+  };
+  const auto dry_half  = estimate(__half{});
+  const auto dry_float = estimate(float{});
+  EXPECT_GE(dry_half.total(), size_t{64} << 20);
+  EXPECT_LT(dry_half.total(), size_t{128} << 20);  // not 1 GiB
+  EXPECT_EQ(dry_float.total(), size_t{0});
+}
+
+TEST(ReduceRowsByKeyMean, DryRunMatchesRealUse)
+{
+  raft::resources handle;
+  auto stream             = resource::get_cuda_stream(handle).get();
+  constexpr int64_t nrows = 100000, ncols = 300, nkeys = 65536;  // two tiles: 256 + 44 columns
+  rmm::device_uvector<__half> in(nrows * ncols, stream);
+  rmm::device_uvector<int64_t> keys(nrows, stream);
+  rmm::device_uvector<int32_t> counts(nkeys, stream);
+  rmm::device_uvector<__half> out(nkeys * ncols, stream);
+  RAFT_CUDA_TRY(cudaMemsetAsync(in.data(), 0, in.size() * sizeof(__half), stream));
+  RAFT_CUDA_TRY(cudaMemsetAsync(keys.data(), 0, keys.size() * sizeof(int64_t), stream));
+  RAFT_CUDA_TRY(cudaMemsetAsync(counts.data(), 0, counts.size() * sizeof(int32_t), stream));
+
+  auto action = [&](raft::resources const& res) {
+    reduce_rows_by_key<rows_by_key_op::mean>(
+      res,
+      raft::make_device_matrix_view<const __half, int64_t>(in.data(), ncols, nrows),
+      raft::make_device_vector_view<const int64_t, int64_t>(keys.data(), nrows),
+      raft::make_device_vector_view<const int32_t, int64_t>(counts.data(), nkeys),
+      raft::make_device_matrix_view<__half, int64_t>(out.data(), ncols, nkeys));
+  };
+  execute_with_dry_run_check(handle, action, alloc_behavior::ARGUMENT_DRIVEN, size_t{64} << 20);
 }
 
 }  // end namespace linalg

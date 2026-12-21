@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "detail/mean_rows_by_key.cuh"
 #include "detail/reduce_rows_by_key.cuh"
 
 #include <raft/core/detail/macros.hpp>
@@ -14,6 +15,11 @@
 #include <raft/core/resource/cuda_stream.hpp>
 #include <raft/core/resource/dry_run_flag.hpp>
 #include <raft/core/resources.hpp>
+
+#include <cuda_fp16.h>
+
+#include <cstdint>
+#include <type_traits>
 
 namespace raft {
 namespace linalg {
@@ -183,6 +189,82 @@ void reduce_rows_by_key(
                                reset_sums,
                                dry_run);
   }
+}
+
+/**
+ * @brief Reduction applied to the rows of each key. `sum` is what the overloads without an `Op`
+ * argument compute; only `mean` can be passed explicitly.
+ */
+enum class rows_by_key_op { sum, mean };
+
+/**
+ * @brief Computes the mean of matrix rows for each given key, summing and dividing in FP32.
+ *
+ * Empty groups give 0. For a `__half` output the sums are built in FP32 column tiles, and the
+ * tile buffer is at most 64 MiB, except that a tile is never narrower than 32 columns, so with more
+ * than 524,288 groups it is larger. This limit covers only that buffer: the sum kernels may
+ * allocate more scratch of their own, for either output type.
+ *
+ * Usage example:
+ * @code{.cpp}
+ *  #include <raft/core/device_mdarray.hpp>
+ *  #include <raft/core/resources.hpp>
+ *  #include <raft/linalg/reduce_rows_by_key.cuh>
+ *
+ *  // data: ncols x nrows device matrix of __half, keys: device vector of nrows,
+ *  // counts: device vector of nkeys, all with int64_t indices
+ *  auto means = raft::make_device_matrix<__half, int64_t>(res, ncols, nkeys);
+ *  raft::linalg::reduce_rows_by_key<raft::linalg::rows_by_key_op::mean>(
+ *    res,
+ *    raft::make_const_mdspan(data.view()),
+ *    raft::make_const_mdspan(keys.view()),
+ *    raft::make_const_mdspan(counts.view()),
+ *    means.view());
+ * @endcode
+ *
+ * @tparam Op          Must be `rows_by_key_op::mean`
+ * @tparam ElementType data-type of the input, at most as wide as `float`; integers above 2^24 in
+ *                     magnitude lose precision in the FP32 sums
+ * @tparam KeyType     data-type of keys
+ * @tparam CountType   data-type of the group sizes
+ * @tparam MeanType    data-type of the output, `__half` or `float`
+ * @tparam IndexType   index type
+ * @param[in]  handle   raft::resources
+ * @param[in]  d_A      Input raft::device_matrix_view (ncols x nrows)
+ * @param[in]  d_keys   Keys for each row raft::device_vector_view (1 x nrows), in
+ *                      [0, n_unique_keys)
+ * @param[in]  d_counts Number of rows with each key raft::device_vector_view (1 x n_unique_keys)
+ * @param[out] d_means  Means by key raft::device_matrix_view (ncols x n_unique_keys)
+ */
+template <rows_by_key_op Op,
+          typename ElementType,
+          typename KeyType,
+          typename CountType,
+          typename MeanType,
+          typename IndexType>
+requires(Op == rows_by_key_op::mean) void reduce_rows_by_key(
+  raft::resources const& handle,
+  raft::device_matrix_view<const ElementType, IndexType, raft::row_major> d_A,
+  raft::device_vector_view<const KeyType, IndexType> d_keys,
+  raft::device_vector_view<const CountType, IndexType> d_counts,
+  raft::device_matrix_view<MeanType, IndexType, raft::row_major> d_means)
+{
+  static_assert(std::is_same_v<MeanType, __half> || std::is_same_v<MeanType, float>,
+                "The means are written as __half or float");
+  static_assert(sizeof(ElementType) <= sizeof(float),
+                "The input type must not be wider than float, the type of the sums");
+  RAFT_EXPECTS(d_keys.extent(0) == d_A.extent(1), "Keys is not of size nrows");
+  RAFT_EXPECTS(d_counts.extent(0) == d_means.extent(1), "Counts is not of size n_unique_keys");
+  RAFT_EXPECTS(d_means.extent(0) == d_A.extent(0), "Output is not of size ncols * n_unique_keys");
+
+  detail::mean_rows_by_key(handle,
+                           d_A.data_handle(),
+                           d_keys.data_handle(),
+                           d_counts.data_handle(),
+                           d_means.data_handle(),
+                           static_cast<int64_t>(d_A.extent(1)),
+                           static_cast<int64_t>(d_A.extent(0)),
+                           static_cast<int64_t>(d_means.extent(1)));
 }
 
 /** @} */  // end of group reduce_rows_by_key
