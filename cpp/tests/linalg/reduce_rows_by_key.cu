@@ -423,10 +423,10 @@ std::vector<MeanType> run_mean_rows_by_key(raft::resources const& handle,
 
   reduce_rows_by_key<rows_by_key_op::mean>(
     handle,
-    raft::make_device_matrix_view<const __half, int64_t>(in.data(), ncols, nr),
+    raft::make_device_matrix_view<const __half, int64_t>(in.data(), nr, ncols),
     raft::make_device_vector_view<const int64_t, int64_t>(keys.data(), nr),
     raft::make_device_vector_view<const int32_t, int64_t>(counts.data(), nk),
-    raft::make_device_matrix_view<MeanType, int64_t>(out.data(), ncols, nk));
+    raft::make_device_matrix_view<MeanType, int64_t>(out.data(), nk, ncols));
   raft::update_host(h_out.data(), out.data(), h_out.size(), stream);
   resource::sync_stream(handle, stream);
   return h_out;
@@ -542,10 +542,10 @@ TEST(ReduceRowsByKeyMean, ScratchIsBounded)
     return raft::util::dry_run_execute(handle, [&](raft::resources const& res) {
       reduce_rows_by_key<rows_by_key_op::mean>(
         res,
-        raft::make_device_matrix_view<const __half, int64_t>(nullptr, ncols, nrows),
+        raft::make_device_matrix_view<const __half, int64_t>(nullptr, nrows, ncols),
         raft::make_device_vector_view<const int64_t, int64_t>(nullptr, nrows),
         raft::make_device_vector_view<const int32_t, int64_t>(nullptr, nkeys),
-        raft::make_device_matrix_view<MeanType, int64_t>(nullptr, ncols, nkeys));
+        raft::make_device_matrix_view<MeanType, int64_t>(nullptr, nkeys, ncols));
     });
   };
   const auto dry_half  = estimate(__half{});
@@ -571,10 +571,10 @@ TEST(ReduceRowsByKeyMean, DryRunMatchesRealUse)
   auto action = [&](raft::resources const& res) {
     reduce_rows_by_key<rows_by_key_op::mean>(
       res,
-      raft::make_device_matrix_view<const __half, int64_t>(in.data(), ncols, nrows),
+      raft::make_device_matrix_view<const __half, int64_t>(in.data(), nrows, ncols),
       raft::make_device_vector_view<const int64_t, int64_t>(keys.data(), nrows),
       raft::make_device_vector_view<const int32_t, int64_t>(counts.data(), nkeys),
-      raft::make_device_matrix_view<__half, int64_t>(out.data(), ncols, nkeys));
+      raft::make_device_matrix_view<__half, int64_t>(out.data(), nkeys, ncols));
   };
   execute_with_dry_run_check(handle, action, alloc_behavior::ARGUMENT_DRIVEN, size_t{64} << 20);
 }

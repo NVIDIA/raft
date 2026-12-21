@@ -118,11 +118,11 @@ struct reduce_means_by_key_half : public fixture {
   void run(const raft::resources& res)
   {
     auto a =
-      raft::make_device_matrix_view<const __half, int64_t>(in.data(), params.cols, params.rows);
+      raft::make_device_matrix_view<const __half, int64_t>(in.data(), params.rows, params.cols);
     auto k = raft::make_device_vector_view<const uint32_t, int64_t>(keys.data(), params.rows);
     auto c = raft::make_device_vector_view<const uint32_t, int64_t>(counts.data(), params.keys);
     auto means =
-      raft::make_device_matrix_view<__half, int64_t>(out.data(), params.cols, params.keys);
+      raft::make_device_matrix_view<__half, int64_t>(out.data(), params.keys, params.cols);
     if constexpr (Route == half_route::mean) {
       raft::linalg::reduce_rows_by_key<raft::linalg::rows_by_key_op::mean>(res, a, k, c, means);
     } else {

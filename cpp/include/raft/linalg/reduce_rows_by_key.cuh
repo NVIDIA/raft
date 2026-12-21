@@ -211,9 +211,9 @@ enum class rows_by_key_op { sum, mean };
  *  #include <raft/core/resources.hpp>
  *  #include <raft/linalg/reduce_rows_by_key.cuh>
  *
- *  // data: ncols x nrows device matrix of __half, keys: device vector of nrows,
+ *  // data: nrows x ncols device matrix of __half, keys: device vector of nrows,
  *  // counts: device vector of nkeys, all with int64_t indices
- *  auto means = raft::make_device_matrix<__half, int64_t>(res, ncols, nkeys);
+ *  auto means = raft::make_device_matrix<__half, int64_t>(res, nkeys, ncols);
  *  raft::linalg::reduce_rows_by_key<raft::linalg::rows_by_key_op::mean>(
  *    res,
  *    raft::make_const_mdspan(data.view()),
@@ -230,11 +230,11 @@ enum class rows_by_key_op { sum, mean };
  * @tparam MeanType    data-type of the output, `__half` or `float`
  * @tparam IndexType   index type
  * @param[in]  handle   raft::resources
- * @param[in]  d_A      Input raft::device_matrix_view (ncols x nrows)
+ * @param[in]  d_A      Input raft::device_matrix_view (nrows x ncols)
  * @param[in]  d_keys   Keys for each row raft::device_vector_view (1 x nrows), in
  *                      [0, n_unique_keys)
  * @param[in]  d_counts Number of rows with each key raft::device_vector_view (1 x n_unique_keys)
- * @param[out] d_means  Means by key raft::device_matrix_view (ncols x n_unique_keys)
+ * @param[out] d_means  Means by key raft::device_matrix_view (n_unique_keys x ncols)
  */
 template <rows_by_key_op Op,
           typename ElementType,
@@ -253,18 +253,18 @@ requires(Op == rows_by_key_op::mean) void reduce_rows_by_key(
                 "The means are written as __half or float");
   static_assert(sizeof(ElementType) <= sizeof(float),
                 "The input type must not be wider than float, the type of the sums");
-  RAFT_EXPECTS(d_keys.extent(0) == d_A.extent(1), "Keys is not of size nrows");
-  RAFT_EXPECTS(d_counts.extent(0) == d_means.extent(1), "Counts is not of size n_unique_keys");
-  RAFT_EXPECTS(d_means.extent(0) == d_A.extent(0), "Output is not of size ncols * n_unique_keys");
+  RAFT_EXPECTS(d_keys.extent(0) == d_A.extent(0), "Keys is not of size nrows");
+  RAFT_EXPECTS(d_counts.extent(0) == d_means.extent(0), "Counts is not of size n_unique_keys");
+  RAFT_EXPECTS(d_means.extent(1) == d_A.extent(1), "Output is not of size n_unique_keys * ncols");
 
   detail::mean_rows_by_key(handle,
                            d_A.data_handle(),
                            d_keys.data_handle(),
                            d_counts.data_handle(),
                            d_means.data_handle(),
-                           static_cast<int64_t>(d_A.extent(1)),
                            static_cast<int64_t>(d_A.extent(0)),
-                           static_cast<int64_t>(d_means.extent(1)));
+                           static_cast<int64_t>(d_A.extent(1)),
+                           static_cast<int64_t>(d_means.extent(0)));
 }
 
 /** @} */  // end of group reduce_rows_by_key
