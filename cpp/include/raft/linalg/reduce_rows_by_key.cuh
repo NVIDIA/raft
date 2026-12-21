@@ -12,9 +12,11 @@
 
 #include <raft/core/detail/macros.hpp>
 #include <raft/core/device_mdspan.hpp>
+#include <raft/core/error.hpp>
 #include <raft/core/resource/cuda_stream.hpp>
 #include <raft/core/resource/dry_run_flag.hpp>
 #include <raft/core/resources.hpp>
+#include <raft/linalg/reduce_rows_by_key_types.hpp>
 
 #include <cuda_fp16.h>
 
@@ -192,18 +194,18 @@ void reduce_rows_by_key(
 }
 
 /**
- * @brief Reduction applied to the rows of each key. `sum` is what the overloads without an `Op`
- * argument compute; only `mean` can be passed explicitly.
- */
-enum class rows_by_key_op { sum, mean };
-
-/**
  * @brief Computes the mean of matrix rows for each given key, summing and dividing in FP32.
  *
- * Empty groups give 0. For a `__half` output the sums are built in FP32 column tiles, and the
- * tile buffer is at most 64 MiB, except that a tile is never narrower than 32 columns, so with more
- * than 524,288 groups it is larger. This limit covers only that buffer: the sum kernels may
- * allocate more scratch of their own, for either output type.
+ * Empty groups give 0. The views are (rows x columns), unlike in the sum overload above, which
+ * takes the same row-major data as (ncols x nrows) and (ncols x n_unique_keys) views.
+ *
+ * A `float` output is summed in place. For a `__half` output the sums are built one column tile at
+ * a time in an FP32 buffer of at most 64 MiB or 32 columns, whichever is larger. The sum runs again
+ * for every tile, so with several tiles this can take longer than one sum into a full FP32 matrix.
+ * The sum kernels may allocate more scratch of their own, for either output type.
+ *
+ * FP32 sums lose precision in very large groups: adding 1 has no effect from 2^24 on. In a `__half`
+ * output, means of 65,520 or more in magnitude become infinite.
  *
  * Usage example:
  * @code{.cpp}
@@ -222,7 +224,7 @@ enum class rows_by_key_op { sum, mean };
  *    means.view());
  * @endcode
  *
- * @tparam Op          Must be `rows_by_key_op::mean`
+ * @tparam Op          The reduction, `rows_by_key_op::mean`
  * @tparam ElementType data-type of the input, at most as wide as `float`; integers above 2^24 in
  *                     magnitude lose precision in the FP32 sums
  * @tparam KeyType     data-type of keys
@@ -242,12 +244,11 @@ template <rows_by_key_op Op,
           typename CountType,
           typename MeanType,
           typename IndexType>
-requires(Op == rows_by_key_op::mean) void reduce_rows_by_key(
-  raft::resources const& handle,
-  raft::device_matrix_view<const ElementType, IndexType, raft::row_major> d_A,
-  raft::device_vector_view<const KeyType, IndexType> d_keys,
-  raft::device_vector_view<const CountType, IndexType> d_counts,
-  raft::device_matrix_view<MeanType, IndexType, raft::row_major> d_means)
+void reduce_rows_by_key(raft::resources const& handle,
+                        raft::device_matrix_view<const ElementType, IndexType, raft::row_major> d_A,
+                        raft::device_vector_view<const KeyType, IndexType> d_keys,
+                        raft::device_vector_view<const CountType, IndexType> d_counts,
+                        raft::device_matrix_view<MeanType, IndexType, raft::row_major> d_means)
 {
   static_assert(std::is_same_v<MeanType, __half> || std::is_same_v<MeanType, float>,
                 "The means are written as __half or float");
@@ -255,7 +256,7 @@ requires(Op == rows_by_key_op::mean) void reduce_rows_by_key(
                 "The input type must not be wider than float, the type of the sums");
   RAFT_EXPECTS(d_keys.extent(0) == d_A.extent(0), "Keys is not of size nrows");
   RAFT_EXPECTS(d_counts.extent(0) == d_means.extent(0), "Counts is not of size n_unique_keys");
-  RAFT_EXPECTS(d_means.extent(1) == d_A.extent(1), "Output is not of size n_unique_keys * ncols");
+  RAFT_EXPECTS(d_means.extent(1) == d_A.extent(1), "Output does not have ncols columns");
 
   detail::mean_rows_by_key(handle,
                            d_A.data_handle(),
