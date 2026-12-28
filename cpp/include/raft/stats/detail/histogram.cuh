@@ -495,7 +495,7 @@ HistType selectBestHistAlgo(IdxT nbins)
  * @param stream cuda stream
  * @param binner the operation that computes the bin index of the input data
  *
- * @note signature of BinnerOp is `int func(DataT, IdxT);`
+ * @note The signature of `BinnerOp` is `int func(DataT value, IdxT row, IdxT col)`.
  */
 template <typename DataT, typename IdxT = int, typename BinnerOp = IdentityBinner<DataT, IdxT>>
 void histogram(HistType type,

@@ -47,7 +47,7 @@ struct IdentityBinner : public detail::IdentityBinner<DataT, IdxT> {
  * @param stream cuda stream
  * @param binner the operation that computes the bin index of the input data
  *
- * @note signature of BinnerOp is `int func(DataT, IdxT);`
+ * @note The signature of `BinnerOp` is `int func(DataT value, IdxT row, IdxT col)`.
  */
 template <typename DataT, typename IdxT = int, typename BinnerOp = IdentityBinner<DataT, IdxT>>
 void histogram(HistType type,
@@ -80,7 +80,7 @@ void histogram(HistType type,
  * @param[out] bins the output bins col-major (length = nbins * ncols)
  * @param[in]  binner the operation that computes the bin index of the input data
  *
- * @note signature of binner_op is `int func(value_t, IdxT);`
+ * @note The signature of `binner_op` is `int func(value_t value, idx_t row, idx_t col)`.
  */
 template <typename value_t, typename idx_t, typename binner_op = IdentityBinner<value_t, idx_t>>
 void histogram(raft::resources const& handle,
