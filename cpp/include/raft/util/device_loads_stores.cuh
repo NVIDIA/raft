@@ -6,13 +6,19 @@
 #pragma once
 
 #include <raft/core/detail/macros.hpp>
-#include <raft/core/device_span.hpp>
 #include <raft/util/cuda_dev_essentials.cuh>  // DI
 
 #include <cuda_fp16.h>
 
+#include <cassert>
+#include <cstddef>
 #include <cstdint>  // uintX_t
 #include <type_traits>
+
+namespace RAFT_EXPORT raft {
+template <typename T, bool is_device, std::size_t Extent>
+class span;
+}  // namespace RAFT_EXPORT raft
 
 namespace raft {
 
@@ -692,9 +698,9 @@ DI void block_copy(T* dst, const T* src, const size_t size)
  * @param src span of source pointer
  * @param size number of items to copy
  */
-template <typename T>
-DI void block_copy(raft::device_span<T> dst,
-                   const raft::device_span<const T> src,
+template <typename T, std::size_t DstExtent, std::size_t SrcExtent>
+DI void block_copy(raft::span<T, true, DstExtent> dst,
+                   const raft::span<const T, true, SrcExtent> src,
                    const size_t size)
 {
   assert(src.size() >= size);
@@ -708,8 +714,10 @@ DI void block_copy(raft::device_span<T> dst,
  * @param src span of source pointer
  * @param size number of items to copy
  */
-template <typename T>
-DI void block_copy(raft::device_span<T> dst, const raft::device_span<T> src, const size_t size)
+template <typename T, std::size_t DstExtent, std::size_t SrcExtent>
+DI void block_copy(raft::span<T, true, DstExtent> dst,
+                   const raft::span<T, true, SrcExtent> src,
+                   const size_t size)
 {
   assert(src.size() >= size);
   assert(dst.size() >= size);
@@ -721,8 +729,8 @@ DI void block_copy(raft::device_span<T> dst, const raft::device_span<T> src, con
  * @param dst span of destination pointer
  * @param src span of source pointer
  */
-template <typename T>
-DI void block_copy(raft::device_span<T> dst, const raft::device_span<T> src)
+template <typename T, std::size_t DstExtent, std::size_t SrcExtent>
+DI void block_copy(raft::span<T, true, DstExtent> dst, const raft::span<T, true, SrcExtent> src)
 {
   assert(dst.size() >= src.size());
   block_copy(dst, src, src.size());
