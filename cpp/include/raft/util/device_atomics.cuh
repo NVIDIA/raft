@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2019-2026, NVIDIA CORPORATION.
+ * SPDX-FileCopyrightText: Copyright (c) 2019-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -17,8 +17,7 @@
  * binary operator.
  */
 
-#include <cooperative_groups.h>
-
+#include <cstdint>
 #include <type_traits>
 
 namespace raft {
@@ -647,9 +646,12 @@ template <typename T                                                = unsigned i
           typename std::enable_if_t<std::is_integral<T>::value, T>* = nullptr>
 __device__ T atomicIncWarp(T* ctr)
 {
-  namespace cg = cooperative_groups;
-  auto g       = cg::coalesced_threads();
-  T warp_res;
-  if (g.thread_rank() == 0) { warp_res = atomicAdd(ctr, static_cast<T>(g.size())); }
-  return g.shfl(warp_res, 0) + g.thread_rank();
+  const uint32_t mask = __activemask();
+  uint32_t lane;
+  asm("mov.u32 %0, %%laneid;" : "=r"(lane));
+  const uint32_t leader = __ffs(mask) - 1;
+  const uint32_t rank   = __popc(mask & ((1u << lane) - 1u));
+  T warp_res{};
+  if (lane == leader) { warp_res = atomicAdd(ctr, static_cast<T>(__popc(mask))); }
+  return __shfl_sync(mask, warp_res, leader) + static_cast<T>(rank);
 }

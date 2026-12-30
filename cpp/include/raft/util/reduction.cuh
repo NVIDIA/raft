@@ -8,10 +8,14 @@
 #include <raft/core/detail/macros.hpp>
 #include <raft/core/operators.hpp>
 #include <raft/util/cuda_dev_essentials.cuh>
-#include <raft/util/cudart_utils.hpp>
+#include <raft/util/detail/bounds.hpp>
 #include <raft/util/warp_primitives.cuh>
 
 #include <stdint.h>
+
+#include <algorithm>
+#include <cassert>
+#include <utility>
 
 namespace raft {
 

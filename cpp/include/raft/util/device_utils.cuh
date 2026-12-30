@@ -6,6 +6,7 @@
 #pragma once
 
 #include <raft/core/detail/macros.hpp>
+#include <raft/util/cuda_rt_essentials.hpp>
 #include <raft/util/cuda_utils.cuh>
 
 #include <utility>  // pair

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <raft/core/detail/macros.hpp>
+#include <raft/core/error.hpp>
 #include <raft/util/cuda_utils.cuh>
 
 #include <stdint.h>
