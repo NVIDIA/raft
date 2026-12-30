@@ -66,7 +66,7 @@ class ReverseTest : public ::testing::TestWithParam<ReverseInputs<T>> {
   ReverseTest()
     : params(::testing::TestWithParam<ReverseInputs<T>>::GetParam()),
       stream(resource::get_cuda_stream(handle).get()),
-      data(params.rows * params.cols, stream)
+      data(2 * params.rows * params.cols, stream)
   {
   }
 
@@ -75,7 +75,9 @@ class ReverseTest : public ::testing::TestWithParam<ReverseInputs<T>> {
     std::random_device rd;
     std::default_random_engine dre(rd());
     raft::random::RngState r(params.seed);
-    int rows = params.rows, cols = params.cols, len = rows * cols;
+    int rows = params.rows, cols = params.cols;
+    // The second half of the buffer must stay unchanged: it detects writes past the matrix.
+    int len = data.size();
 
     act_result.resize(len);
     exp_result.resize(len);
@@ -92,12 +94,18 @@ class ReverseTest : public ::testing::TestWithParam<ReverseInputs<T>> {
         row_reverse(handle, input_row_major);
         naive_row_reverse(exp_result, rows, cols, params.row_major);
       } else {
-        col_reverse(handle, input_row_major);
+        raft::execute_with_dry_run_check(
+          handle,
+          [&](raft::resources const& h) { col_reverse(h, input_row_major); },
+          raft::alloc_behavior::NO_ALLOCATIONS);
         naive_col_reverse(exp_result, rows, cols, params.row_major);
       }
     } else {
       if (params.row_reverse) {
-        row_reverse(handle, input_col_major);
+        raft::execute_with_dry_run_check(
+          handle,
+          [&](raft::resources const& h) { row_reverse(h, input_col_major); },
+          raft::alloc_behavior::NO_ALLOCATIONS);
         naive_row_reverse(exp_result, rows, cols, params.row_major);
       } else {
         col_reverse(handle, input_col_major);
@@ -147,6 +155,17 @@ const std::vector<ReverseInputs<double>> inputsd = {{true, true, 4, 4, 1234ULL},
                                                     {false, false, 1024, 128, 1234ULL},
                                                     {false, true, 1024, 256, 1234ULL}};
 
+// Matrices where the reversed dimension is odd
+template <typename T>
+const std::vector<ReverseInputs<T>> inputs_odd = {{false, true, 3, 2, 1234ULL},
+                                                  {true, false, 2, 3, 1234ULL},
+                                                  {true, true, 3, 2, 1234ULL},
+                                                  {false, false, 2, 3, 1234ULL},
+                                                  {false, true, 101, 100, 1234ULL},
+                                                  {true, false, 100, 101, 1234ULL},
+                                                  {false, true, 1, 1023, 1234ULL},
+                                                  {true, false, 1023, 1, 1234ULL}};
+
 typedef ReverseTest<float> ReverseTestF;
 TEST_P(ReverseTestF, Result)
 {
@@ -161,7 +180,11 @@ TEST_P(ReverseTestD, Result)
 
 INSTANTIATE_TEST_CASE_P(ReverseTests, ReverseTestF, ::testing::ValuesIn(inputsf));
 
+INSTANTIATE_TEST_CASE_P(ReverseOddTests, ReverseTestF, ::testing::ValuesIn(inputs_odd<float>));
+
 INSTANTIATE_TEST_CASE_P(ReverseTests, ReverseTestD, ::testing::ValuesIn(inputsd));
+
+INSTANTIATE_TEST_CASE_P(ReverseOddTests, ReverseTestD, ::testing::ValuesIn(inputs_odd<double>));
 
 }  // end namespace matrix
 }  // end namespace raft
