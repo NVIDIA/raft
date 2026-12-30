@@ -94,12 +94,18 @@ class ReverseTest : public ::testing::TestWithParam<ReverseInputs<T>> {
         row_reverse(handle, input_row_major);
         naive_row_reverse(exp_result, rows, cols, params.row_major);
       } else {
-        col_reverse(handle, input_row_major);
+        raft::execute_with_dry_run_check(
+          handle,
+          [&](raft::resources const& h) { col_reverse(h, input_row_major); },
+          raft::alloc_behavior::NO_ALLOCATIONS);
         naive_col_reverse(exp_result, rows, cols, params.row_major);
       }
     } else {
       if (params.row_reverse) {
-        row_reverse(handle, input_col_major);
+        raft::execute_with_dry_run_check(
+          handle,
+          [&](raft::resources const& h) { row_reverse(h, input_col_major); },
+          raft::alloc_behavior::NO_ALLOCATIONS);
         naive_row_reverse(exp_result, rows, cols, params.row_major);
       } else {
         col_reverse(handle, input_col_major);
