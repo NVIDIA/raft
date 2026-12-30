@@ -110,13 +110,14 @@ template <typename m_t, typename idx_t = int>
 void rowReverse(m_t* inout, idx_t n_rows, idx_t n_cols, cudaStream_t stream)
 {
   auto m            = n_rows;
-  idx_t size        = n_rows * n_cols;
+  auto n_swaps      = (n_rows / 2) * n_cols;
   auto d_q          = inout;
   auto d_q_reversed = inout;
   auto counting     = cuda::make_counting_iterator<idx_t>(0);
 
+  // For an odd number of rows, the middle row stays in place.
   thrust::for_each(
-    rmm::exec_policy(stream), counting, counting + (size / 2), [=] __device__(idx_t idx) {
+    rmm::exec_policy(stream), counting, counting + n_swaps, [=] __device__(idx_t idx) {
       idx_t dest_row = idx % (m / 2);
       idx_t dest_col = idx / (m / 2);
       idx_t src_row  = (m - dest_row) - 1;
