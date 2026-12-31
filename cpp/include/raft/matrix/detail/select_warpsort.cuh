@@ -844,8 +844,20 @@ __launch_bounds__(256) RAFT_KERNEL block_kernel(const T* in,
     if (in_idx != nullptr) { in_idx += l_offset; }
     len = l_len;
   }
-  // * trim k if the input is too short
-  k = std::min<int>(k, len);
+  // Every intermediate block must store k entries, including queue dummies.
+  // Only the final pass may leave padding untouched. For a dense merge of CSR
+  // partials, the original indptr limits writes without shortening the input.
+  if (gridDim.x == 1) {
+    auto valid_len = len;
+    if constexpr (RowLayout::is_uniform) {
+      if (in_indptr != nullptr) {
+        const auto row = offset + blockIdx.y;
+        valid_len      = in_indptr[row + 1] - in_indptr[row];
+      }
+    }
+    if (valid_len == 0) { return; }
+    if (valid_len < k) { k = static_cast<int>(valid_len); }
+  }
 
   // * set up the queue
   extern __shared__ __align__(256) uint8_t smem_buf_bytes[];
@@ -1197,7 +1209,7 @@ void select_k_(bool dry_run,
                                                                              smem_size,
                                                                              tmp_val.data(),
                                                                              tmp_idx.data(),
-                                                                             nullptr,
+                                                                             in_indptr,
                                                                              out,
                                                                              out_idx,
                                                                              stream);
