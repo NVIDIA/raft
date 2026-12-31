@@ -1,6 +1,9 @@
-# SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION.
+# SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import numpy as np
 import pytest
@@ -40,6 +43,34 @@ def test_handle_external_stream(stream):
 
     with pytest.raises(TypeError):
         handle = DeviceResources(stream=1.0)
+
+
+def test_handle_sync_releases_gil():
+    stream = cupy.cuda.Stream(non_blocking=True)
+    handle = DeviceResources(stream=stream.ptr)
+    started = Event()
+    delay = cupy.RawKernel(
+        r"""
+        extern "C" __global__ void delay() {
+            auto start = clock64();
+            while (clock64() - start < 200000000ULL) {}
+        }
+        """,
+        "delay",
+    )
+
+    def sync():
+        delay((1,), (1,), (), stream=stream)
+        started.set()
+        handle.sync()
+        return stream.done
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        finished = pool.submit(sync)
+        # The main thread must be able to run while the stream is busy.
+        assert started.wait(timeout=30)
+        assert not stream.done
+        assert finished.result()
 
 
 class CudaStreamProtocolObj:

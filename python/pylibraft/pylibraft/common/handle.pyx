@@ -104,7 +104,8 @@ cdef class DeviceResources:
         """
         Issues a sync on the stream set for this instance.
         """
-        self.c_obj.get()[0].sync_stream()
+        with nogil:
+            self.c_obj.get()[0].sync_stream()
 
     def getHandle(self):
         """
