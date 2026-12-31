@@ -1,6 +1,11 @@
-# SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION.
+# SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
+
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import get_ident
+from time import sleep
 
 import numpy as np
 import pytest
@@ -40,6 +45,43 @@ def test_handle_external_stream(stream):
 
     with pytest.raises(TypeError):
         handle = DeviceResources(stream=1.0)
+
+
+def test_handle_sync_releases_gil():
+    stream = cupy.cuda.Stream(non_blocking=True)
+    handle = DeviceResources(stream=stream.ptr)
+    delay = cupy.RawKernel(
+        r"""
+        extern "C" __global__ void delay() {
+            auto start = clock64();
+            while (clock64() - start < 200000000ULL) {}
+        }
+        """,
+        "delay",
+    )
+
+    def sync():
+        handle.sync()
+        return stream.done
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(get_ident).result()
+        # Retry if the observer was scheduled after the kernel finished.
+        for _ in range(3):
+            delay((1,), (1,), (), stream=stream)
+            finished = pool.submit(sync)
+            observed = False
+            while not finished.done():
+                # The worker may still be waiting to enter sync().
+                frame = sys._current_frames()[worker]
+                if frame.f_code is sync.__code__ and not stream.done:
+                    observed = True
+                    break
+                sleep(0.001)
+            assert finished.result()
+            if observed:
+                return
+    pytest.fail("No Python thread progress observed during handle.sync()")
 
 
 class CudaStreamProtocolObj:
