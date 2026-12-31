@@ -11,6 +11,7 @@
 #include <raft/core/resource/cuda_stream.hpp>
 #include <raft/core/resources.hpp>
 #include <raft/matrix/copy.cuh>
+#include <raft/matrix/detail/select_warpsort.cuh>
 #include <raft/random/make_blobs.cuh>
 #include <raft/random/rng_state.hpp>
 #include <raft/sparse/matrix/select_k.cuh>
@@ -29,6 +30,51 @@
 
 namespace raft {
 namespace sparse {
+
+TEST(SelectKCsr, ShortRowsAcrossBlocks)
+{
+  namespace select = raft::matrix::detail::select;
+  raft::resources handle;
+  auto stream = resource::get_cuda_stream(handle);
+  // Force two blocks independently of the device-specific launch heuristic.
+  constexpr int k = 2;
+  const std::vector<int> offsets{0, 0, 1, 4};
+  const std::vector<float> values{9, 4, 2, 6};
+  const std::vector<int> indices{2, 3, 5, 7};
+  rmm::device_uvector<int> ptr(offsets.size(), stream), ids(indices.size(), stream),
+    out_ids(6, stream);
+  rmm::device_uvector<float> data(values.size(), stream), out(6, stream);
+  update_device(ptr.data(), offsets.data(), offsets.size(), stream);
+  update_device(ids.data(), indices.data(), indices.size(), stream);
+  update_device(data.data(), values.data(), values.size(), stream);
+  for (bool select_min : {true, false}) {
+    std::vector<float> scores(6, -42);
+    std::vector<int> neighbors(6, -1);
+    update_device(out.data(), scores.data(), scores.size(), stream);
+    update_device(out_ids.data(), neighbors.data(), neighbors.size(), stream);
+    select::warpsort::
+      select_k_<select::warpsort::warp_sort_immediate, float, int, select::csr_layout<int>>(
+        false,
+        2,
+        16,
+        data.data(),
+        ids.data(),
+        ptr.data(),
+        3,
+        1024,
+        k,
+        out.data(),
+        out_ids.data(),
+        select_min,
+        stream,
+        resource::get_workspace_resource_ref(handle));
+    update_host(scores.data(), out.data(), scores.size(), stream);
+    update_host(neighbors.data(), out_ids.data(), neighbors.size(), stream);
+    resource::sync_stream(handle);
+    EXPECT_EQ(scores, (std::vector<float>{-42, -42, 9, -42, select_min ? 2.f : 6.f, 4}));
+    EXPECT_EQ(neighbors, (std::vector<int>{-1, -1, 2, -1, select_min ? 5 : 7, 3}));
+  }
+}
 
 template <typename index_t>
 struct SelectKCsrInputs {
