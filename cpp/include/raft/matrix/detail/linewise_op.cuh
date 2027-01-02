@@ -18,6 +18,20 @@
 #include <algorithm>
 
 namespace raft {
+
+namespace detail {
+
+template <typename IdxType>
+inline void clampAlignedRange(IdxType& alignedOff, IdxType& alignedEnd, IdxType totalLen)
+{
+  if (alignedOff < 0) { alignedOff = 0; }
+  if (alignedOff > totalLen) { alignedOff = totalLen; }
+  if (alignedEnd < 0) { alignedEnd = 0; }
+  if (alignedEnd > totalLen) { alignedEnd = totalLen; }
+  if (alignedEnd < alignedOff) { alignedEnd = alignedOff; }
+}
+
+}  // namespace detail
 namespace matrix {
 namespace detail {
 
@@ -517,8 +531,9 @@ void matrixLinewiseVecCols(Type* out,
   constexpr std::size_t VecElems = VecBytes / sizeof(Type);
   const IdxType totalLen         = rowLen * nRows;
   const Type* alignedStart       = AlignBytes::roundUp(in);
-  const IdxType alignedOff       = IdxType(alignedStart - in);
-  const IdxType alignedEnd       = IdxType(AlignBytes::roundDown(in + totalLen) - in);
+  IdxType alignedOff             = IdxType(alignedStart - in);
+  IdxType alignedEnd             = IdxType(AlignBytes::roundDown(in + totalLen) - in);
+  raft::detail::clampAlignedRange(alignedOff, alignedEnd, totalLen);
   const IdxType alignedLen       = alignedEnd - alignedOff;
   if (alignedLen > 0) {
     constexpr dim3 bs(BlockSize, 1, 1);
@@ -638,8 +653,9 @@ void matrixLinewiseVecRows(Type* out,
   constexpr std::size_t VecElems = VecBytes / sizeof(Type);
   const IdxType totalLen         = rowLen * nRows;
   const Type* alignedStart       = AlignBytes::roundUp(in);
-  const IdxType alignedOff       = IdxType(alignedStart - in);
-  const IdxType alignedEnd       = IdxType(AlignBytes::roundDown(in + totalLen) - in);
+  IdxType alignedOff             = IdxType(alignedStart - in);
+  IdxType alignedEnd             = IdxType(AlignBytes::roundDown(in + totalLen) - in);
+  raft::detail::clampAlignedRange(alignedOff, alignedEnd, totalLen);
   const IdxType alignedLen       = alignedEnd - alignedOff;
   if (alignedLen > 0) {
     constexpr dim3 bs(BlockSize, 1, 1);
